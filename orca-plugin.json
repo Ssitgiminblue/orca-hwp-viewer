@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "hwp-viewer",
+  "name": "한글 뷰어·편집기",
+  "version": "0.1.0",
+  "description": "Orca 안에서 .hwp, .hwpx, .hml 한글 문서를 바로 열고 편집합니다.",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "worker/index.ts",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "hwp-editor",
+        "title": "한글 편집기",
+        "icon": "images/icon.png",
+        "extensions": [
+          ".hwp",
+          ".hwpx",
+          ".hml"
+        ],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "new-hwpx",
+        "title": "한글 문서 (.hwpx)",
+        "extension": ".hwpx",
+        "icon": "images/icon.png"
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultZoom",
+        "title": "기본 확대/축소",
+        "description": "한글 문서를 열 때 처음 적용할 화면 배율입니다.",
+        "type": "string",
+        "default": "fit-width",
+        "enum": [
+          "fit-width",
+          "fit-page",
+          "100",
+          "125",
+          "150"
+        ],
+        "enumLabels": [
+          "폭 맞춤",
+          "쪽 맞춤",
+          "100%",
+          "125%",
+          "150%"
+        ]
+      },
+      {
+        "key": "darkPaperInDarkMode",
+        "title": "다크 모드에서 종이 색상 반전",
+        "description": "Orca가 다크 테마일 때 문서 배경과 글자 색상을 야간 읽기 모드로 반전합니다.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "extraFontDirs",
+        "title": "추가 폰트 폴더 경로",
+        "description": "한컴오피스 기본 경로 외에 추가로 스캔할 폰트 폴더 경로(쉼표로 구분).",
+        "type": "string",
+        "default": "",
+        "placeholder": "/Users/.../MyFonts"
+      }
+    ]
+  }
+}

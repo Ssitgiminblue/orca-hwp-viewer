@@ -1,0 +1,121 @@
+# 한글 뷰어·편집기 (`orca-hwp-viewer`)
+
+Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서를 직접 열고 편집·내보내기할 수 있는 커스텀 에디터 플러그인입니다.
+
+[`@rhwp/core`](https://github.com/edwardkim/rhwp) `v0.9.1` Rust/WASM 엔진에서 불필요한 `pdf-import` 백엔드를 제외한 슬림 빌드와 단일 `gzip` 번들링을 적용해 전체 플러그인 배포 크기를 약 **6.05 MiB**(WASM `4.81 MiB` gzipped)로 줄였습니다.
+
+---
+
+## 주요 기능
+
+### 열람 · 탐색
+- **포맷 지원**: `.hwp` (HWP 5.x 및 3.x), `.hwpx`, `.hml` 열기 및 암호 보호 문서 비밀번호 해제, 배포용(읽기 전용) 문서 감지·변환
+- **Canvas2D HiDPI 렌더링**: SVG DOM 노드 누적 대신 페이지당 `<canvas>` 1개로 렌더링(최대 3x HiDPI, 줌 변경 디바운스 재렌더, 8쪽 LRU 캐시 · 앞뒤 1쪽 프리페치 · 캐시 축출 시 비트맵 메모리 즉시 해제)
+- **화면 제어**: 폭 맞춤 / 쪽 맞춤 / 40%~300% 확대·축소, 야간 읽기(다크 테마 종이 색상 반전), 개요·책갈피·페이지 썸네일/탐색 사이드바, `Cmd/Ctrl + 클릭` 외부 하이퍼링크 열기
+
+### WYSIWYG 편집
+- **문서 생성 · 입력**: 새 한글 문서(`.hwpx`) 생성, 클릭 캐럿 · 드래그 · `Shift` 범위 선택, 한국어 IME 조합 입력, `Cmd/Ctrl+S` 저장 및 외부 파일 변경 시 스크롤 보존 리로드
+- **서식 · 표 · 검색**: 다중 문단 글자 서식(글꼴·크기·굵게·기울임·밑줄·취소선·글자색·음영색), 문단 정렬·줄간격·스타일 변경, 표 삽입 및 행/열 추가·삭제, WASM 스냅샷 기반 다단계 실행 취소/다시 실행, 본문·표 셀 전체 찾기 및 단일/전체 바꾸기
+
+### macOS 한컴 로컬 폰트 연동 & 보정
+- **선택적 스트리밍**: `trusted-worker`가 macOS `/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/{Install,Hwp,All}` 및 추가 폰트 폴더(`extraFontDirs`)의 OpenType 메타데이터만 먼저 읽고, 문서 열기 시 기본 굵기(Regular)만 불러옵니다. (OS 시스템·사용자 폰트는 IPC 전송 생략, Bold 등 추가 굵기는 툴바 **B** 버튼 클릭 시 지연 로드)
+- **구형 한컴 TTF 바운딩 박스 보정**: `HBatang.TTF`, `HDotum.TTF` 등 구형 한컴 폰트 9종에 존재하는 조합형 한글 `glyf` 헤더 `-145` FUnit 오프셋 버그(macOS CoreText/Skia에서 `균`·`뚝`·`춤`·`술` 등의 윗부분이 잘리는 현상)를 브라우저 로드 직전 메모리상에서 자동 보정합니다(`editor/ttf-repair.ts`).
+
+### 내보내기
+- **PDF (`.pdf`)**: 외부 라이브러리 없이 오프스크린 Canvas2D(`2.0x`, 80쪽 초과 시 `1.5x`)로 각 페이지를 흰 배경에 평탄화해 JPEG 기반 PDF 1.4 바이너리로 저장합니다. *(텍스트 드래그·선택이 가능한 벡터 PDF가 필요하면 아래 HTML 내보내기 후 브라우저 인쇄 → PDF 저장을 사용하세요.)*
+- **Markdown (`.md`)** / **일반 텍스트 (`.txt`)**
+- **인쇄용 HTML (`.html`)** (페이지별 SVG ID 스코핑 포함)
+- **현재 페이지 SVG (`.svg`)** / **HWPX 사본 (`.hwpx`)**
+
+---
+
+## 설치 및 실행 (Orca)
+
+- **필수 환경**: Orca `>=1.4.248` (데스크톱 앱)
+- **선택 환경**: macOS 한컴오피스 HWP (`Hancom Office HWP.app` 미설치 시 시스템 명조·고딕 폰트로 폴백)
+
+```bash
+git clone https://github.com/Ssitgiminblue/orca-hwp-viewer.git
+cd orca-hwp-viewer
+orca plugin dev add .
+```
+
+> 이 플러그인은 로컬 폰트 스캔을 위해 `trusted-worker` 권한(`settings:own`)을 사용합니다. 최초 추가/실행 시 Orca의 권한 승인 안내에 따라 승인해야 하며, 코드 수정 후에는 `orca plugin dev reload .`로 다시 불러올 수 있습니다.
+
+---
+
+## 플러그인 설정 (`orca-plugin.json`)
+
+| 설정 키 | 기본값 | 설명 |
+| :--- | :--- | :--- |
+| `defaultZoom` | `"fit-width"` | 문서를 열 때 처음 적용할 화면 배율 (`fit-width`, `fit-page`, `100`, `125`, `150`) |
+| `darkPaperInDarkMode` | `false` | Orca가 다크 테마일 때 문서 배경과 글자 색상을 야간 읽기 모드로 반전 |
+| `extraFontDirs` | `""` | 한컴오피스 기본 경로 외에 추가로 스캔할 폰트 폴더 경로 (쉼표 구분) |
+
+---
+
+## 디렉토리 구조
+
+```text
+hwp-viewer/
+├── orca-plugin.json          # Orca 플러그인 매니페스트 (trusted-worker, customEditors, newFiles)
+├── images/icon.png           # 플러그인 · 에디터 아이콘
+├── shared/
+│   └── protocol.ts           # 에디터 <-> 워커 RPC 요청/응답 타입
+├── worker/
+│   ├── index.ts              # fonts.catalog / fonts.readChunk 핸들러 (650 KB 청크 스트리밍)
+│   ├── font-scanner.ts       # 한컴 · 시스템 · 추가 폰트 디렉토리 스캔 및 우선순위 중복 제거
+│   ├── ttf-parser.ts         # OpenType name · OS/2 테이블 부분 파서
+│   └── fonts.test.ts         # 워커 · 폰트 메타데이터 테스트
+├── editor/
+│   ├── index.html / styles.css / main.ts / main-helpers.ts / types.ts
+│   ├── engine.ts             # gzip WASM 해제 초기화, Canvas measureTextWidth 심, 문서 열기/저장
+│   ├── renderer.ts           # Canvas2D 뷰포트 · HiDPI 줌 · 8쪽 LRU 캐시 · 하이퍼링크 hitTest
+│   ├── editor-controller.ts  # 커서 · 선택 · 한국어 IME · 본문/표 편집 · 서식 반영
+│   ├── history.ts            # WASM 네이티브 스냅샷 Undo/Redo (타이핑 코얼레싱)
+│   ├── outline.ts            # 개요 · 책갈피 · 페이지 탐색 사이드바
+│   ├── search.ts             # 본문 · 표 셀 전수 검색 및 치환
+│   ├── font-loader.ts        # OS 폰트 스킵 · 기본 굵기 우선 로드 · Bold 지연 로드
+│   ├── ttf-repair.ts         # 구형 한컴 TTF 조합형 glyf 바운딩 박스 · 체크섬 보정
+│   ├── pdf-export.ts         # 오프스크린 Canvas2D -> 무의존성 PDF 1.4 작성기
+│   ├── exporter.ts           # Markdown · 평문 · 인쇄용 HTML · SVG 내보내기
+│   ├── sanitize.ts           # SVG/URI 새니타이저 및 페이지별 ID 스코핑
+│   ├── document-bridge.ts    # orca.document.session 바이너리 동기화 브릿지
+│   ├── *.test.ts             # 에디터 단위 · 왕복 회귀 테스트
+│   └── vendor/rhwp/          # 슬림 빌드된 @rhwp/core JS/d.ts 및 rhwp_bg.wasm.gz.bin
+└── scripts/
+    ├── build-vendor-slim.mjs # rhwp v0.9.1 (pdf-import 제외) 커스텀 Rust WASM 슬림 빌드 스크립트
+    └── sync-vendor.mjs       # npm @rhwp/core 표준 배포본 gzip 동기화 스크립트
+```
+
+---
+
+## 개발 · 테스트 · WASM 빌드
+
+### 검증 및 테스트
+
+```bash
+orca plugin validate .
+orca plugin check .
+orca plugin test .
+```
+
+### `rhwp` 슬림 WASM 재빌드 (`pdf-import` 제외)
+
+`rustup`(`wasm32-unknown-unknown` 타깃)과 `binaryen`(`wasm-opt`)이 설치되어 있으면 아래 스크립트로 `rhwp v0.9.1` 소스를 받아 `console_error_panic_hook,wasm-api` feature만으로 다시 빌드·압축할 수 있습니다.
+
+```bash
+node scripts/build-vendor-slim.mjs
+```
+
+npm에 배포된 표준 `@rhwp/core` 바이너리를 그대로 받아 gzip 압축만 적용하려면 대신 아래 명령을 실행합니다.
+
+```bash
+node scripts/sync-vendor.mjs
+```
+
+---
+
+## 라이선스
+
+플러그인 코드는 MIT 라이선스를 따릅니다. 동봉된 `@rhwp/core` 및 서드파티 크레이트 라이선스 고지는 [`editor/vendor/rhwp/LICENSE`](editor/vendor/rhwp/LICENSE)와 [`editor/vendor/rhwp/THIRD_PARTY_LICENSES.md`](editor/vendor/rhwp/THIRD_PARTY_LICENSES.md)를 참고하세요.

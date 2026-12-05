@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>한글 뷰어·편집기</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="hwp-app">
+      <!-- 1행: 메인 뷰어/문서 툴바 -->
+      <header class="hwp-toolbar-row" aria-label="문서 도구 모음">
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-sidebar" class="hwp-btn" title="목차·책갈피·페이지 패널">목차</button>
+          <span id="badge-format" class="hwp-badge">HWPX</span>
+        </div>
+
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-prev-page" class="hwp-btn" title="이전 페이지">◀</button>
+          <input id="input-page" type="number" min="1" value="1" class="hwp-input hwp-page-input" aria-label="현재 페이지" />
+          <span id="label-page-total">/ 1</span>
+          <button type="button" id="btn-next-page" class="hwp-btn" title="다음 페이지">▶</button>
+        </div>
+
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-zoom-out" class="hwp-btn" title="축소 (Cmd/Ctrl -)">－</button>
+          <select id="select-zoom" class="hwp-select" aria-label="화면 배율">
+            <option value="fit-width">폭 맞춤</option>
+            <option value="fit-page">쪽 맞춤</option>
+            <option value="0.75">75%</option>
+            <option value="1">100%</option>
+            <option value="1.25">125%</option>
+            <option value="1.5">150%</option>
+            <option value="2">200%</option>
+          </select>
+          <button type="button" id="btn-zoom-in" class="hwp-btn" title="확대 (Cmd/Ctrl +)">＋</button>
+        </div>
+
+        <div class="hwp-toolbar-spacer"></div>
+
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-toggle-edit" class="hwp-btn is-active" title="편집/읽기 전용 전환">편집 모드</button>
+          <button type="button" id="btn-dark-paper" class="hwp-btn" title="야간 읽기(종이 색상 반전)">야간 읽기</button>
+          <button type="button" id="btn-search" class="hwp-btn" title="찾기 및 바꾸기 (Cmd/Ctrl+F)">찾기</button>
+        </div>
+
+        <div class="hwp-toolbar-group hwp-menu-wrap">
+          <button type="button" id="btn-export-menu" class="hwp-btn hwp-btn-secondary">내보내기 ▾</button>
+          <div id="menu-export" class="hwp-popover" role="menu">
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="pdf">PDF (.pdf) 저장</button>
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="md">Markdown (.md) 저장</button>
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="txt">일반 텍스트 (.txt) 저장</button>
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="html">인쇄용 HTML (.html) 저장</button>
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="svg">현재 페이지 SVG (.svg) 저장</button>
+            <button type="button" class="hwp-btn hwp-menu-item" data-export="hwpx">HWPX 사본 (.hwpx) 저장</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2행: 서식 및 표 편집 툴바 -->
+      <div id="format-bar" class="hwp-toolbar-row hwp-format-bar" aria-label="서식 도구 모음">
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-undo" class="hwp-btn" title="실행 취소 (Cmd/Ctrl+Z)" disabled>↶ 실행취소</button>
+          <button type="button" id="btn-redo" class="hwp-btn" title="다시 실행 (Cmd/Ctrl+Shift+Z)" disabled>↷ 다시실행</button>
+        </div>
+
+        <div class="hwp-toolbar-group">
+          <select id="select-style" class="hwp-select" aria-label="문단 스타일"></select>
+          <select id="select-font-family" class="hwp-select hwp-font-select" aria-label="글꼴"></select>
+          <select id="select-font-size" class="hwp-select" aria-label="글자 크기">
+            <option value="8">8 pt</option>
+            <option value="9">9 pt</option>
+            <option value="10" selected>10 pt</option>
+            <option value="11">11 pt</option>
+            <option value="12">12 pt</option>
+            <option value="14">14 pt</option>
+            <option value="16">16 pt</option>
+            <option value="18">18 pt</option>
+            <option value="20">20 pt</option>
+            <option value="24">24 pt</option>
+            <option value="28">28 pt</option>
+            <option value="36">36 pt</option>
+          </select>
+        </div>
+
+        <div class="hwp-toolbar-group">
+          <button type="button" id="btn-bold" class="hwp-btn" title="굵게 (Cmd/Ctrl+B)"><strong>B</strong></button>
+          <button type="button" id="btn-italic" class="hwp-btn" title="기울임 (Cmd/Ctrl+I)"><em>I</em></button>
+          <button type="button" id="btn-underline" class="hwp-btn" title="밑줄 (Cmd/Ctrl+U)"><u>U</u></button>
+          <button type="button" id="btn-strike" class="hwp-btn" title="취소선"><s>S</s></button>
+          <input type="color" id="input-text-color" class="hwp-color-input" value="#000000" title="글자 색상" />
+          <input type="color" id="input-shade-color" class="hwp-color-input" value="#ffffff" title="글자 배경색(음영)" />
+        </div>
+
+        <div class="hwp-toolbar-group">
+          <button type="button" class="hwp-btn" data-align="left" title="왼쪽 정렬">좌</button>
+          <button type="button" class="hwp-btn" data-align="center" title="가운데 정렬">중</button>
+          <button type="button" class="hwp-btn" data-align="right" title="오른쪽 정렬">우</button>
+          <button type="button" class="hwp-btn" data-align="justify" title="양쪽 정렬">양쪽</button>
+          <select id="select-line-spacing" class="hwp-select" title="줄 간격">
+            <option value="100">줄간격 100%</option>
+            <option value="130">줄간격 130%</option>
+            <option value="160" selected>줄간격 160%</option>
+            <option value="180">줄간격 180%</option>
+            <option value="200">줄간격 200%</option>
+          </select>
+        </div>
+
+        <div class="hwp-toolbar-group hwp-menu-wrap">
+          <button type="button" id="btn-table-menu" class="hwp-btn hwp-btn-secondary">표 삽입</button>
+          <div id="menu-table-insert" class="hwp-popover hwp-popover-left">
+            <div class="hwp-table-form-row">
+              <label for="input-table-rows">행 수</label>
+              <input id="input-table-rows" type="number" min="1" max="20" value="3" class="hwp-input" />
+            </div>
+            <div class="hwp-table-form-row">
+              <label for="input-table-cols">열 수</label>
+              <input id="input-table-cols" type="number" min="1" max="12" value="3" class="hwp-input" />
+            </div>
+            <button type="button" id="btn-table-create" class="hwp-btn hwp-btn-primary">현재 위치에 표 넣기</button>
+          </div>
+        </div>
+
+        <div id="group-table-edit" class="hwp-toolbar-group" style="display: none;">
+          <button type="button" id="btn-row-add" class="hwp-btn" title="아래에 행 추가">+행</button>
+          <button type="button" id="btn-row-del" class="hwp-btn" title="현재 행 삭제">-행</button>
+          <button type="button" id="btn-col-add" class="hwp-btn" title="오른쪽에 열 추가">+열</button>
+          <button type="button" id="btn-col-del" class="hwp-btn" title="현재 열 삭제">-열</button>
+        </div>
+      </div>
+
+      <!-- 배너: 배포용 문서 / 내용 손실 경고 / 오류 -->
+      <div id="banner-distribution" class="hwp-banner">
+        <span>배포용(읽기 전용) 한글 문서입니다. 편집하려면 일반 문서로 변환해야 합니다.</span>
+        <div class="hwp-banner-actions">
+          <button type="button" id="btn-convert-editable" class="hwp-btn hwp-btn-primary">편집 가능 문서로 변환</button>
+        </div>
+      </div>
+
+      <div id="banner-loss" class="hwp-banner hwp-banner-warning">
+        <span id="label-loss-text">저장 시 일부 서식이 변환되었을 수 있습니다.</span>
+        <div class="hwp-banner-actions">
+          <button type="button" id="btn-dismiss-loss" class="hwp-btn">닫기</button>
+        </div>
+      </div>
+
+      <div id="banner-pdf-ready" class="hwp-banner">
+        <span id="label-pdf-ready">PDF가 준비되었습니다.</span>
+        <div class="hwp-banner-actions">
+          <button type="button" id="btn-save-pending-pdf" class="hwp-btn hwp-btn-primary">PDF 저장</button>
+          <button type="button" id="btn-dismiss-pending-pdf" class="hwp-btn">닫기</button>
+        </div>
+      </div>
+
+      <!-- 찾기 및 바꾸기 바 -->
+      <div id="search-bar" class="hwp-search-bar" aria-label="찾기 및 바꾸기">
+        <input id="input-search-query" type="text" class="hwp-input" placeholder="찾을 내용..." style="width: 190px;" />
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+          <input id="chk-search-case" type="checkbox" /> 대소문자
+        </label>
+        <span id="label-search-count" class="hwp-search-count">0 / 0</span>
+        <button type="button" id="btn-search-prev" class="hwp-btn">이전</button>
+        <button type="button" id="btn-search-next" class="hwp-btn">다음</button>
+        <button type="button" id="btn-toggle-replace" class="hwp-btn">바꾸기 ▾</button>
+
+        <div id="replace-group" class="hwp-replace-group">
+          <input id="input-replace-text" type="text" class="hwp-input" placeholder="바꿀 내용..." style="width: 160px;" />
+          <button type="button" id="btn-replace-one" class="hwp-btn">바꾸기</button>
+          <button type="button" id="btn-replace-all" class="hwp-btn">모두 바꾸기</button>
+        </div>
+
+        <div class="hwp-toolbar-spacer"></div>
+        <button type="button" id="btn-search-close" class="hwp-btn" title="닫기 (Esc)">✕</button>
+      </div>
+
+      <!-- 본문: 사이드바 + 페이지 뷰포트 -->
+      <div class="hwp-main">
+        <aside id="sidebar" class="hwp-sidebar" aria-label="문서 탐색 사이드바">
+          <div class="hwp-sidebar-tabs">
+            <button type="button" data-sidebar-tab="outline" class="is-active">개요</button>
+            <button type="button" data-sidebar-tab="bookmarks">책갈피</button>
+            <button type="button" data-sidebar-tab="pages">페이지</button>
+          </div>
+          <div class="hwp-sidebar-list"></div>
+        </aside>
+
+        <main id="scroll-viewport" class="hwp-scroll">
+          <div id="pages-container" class="hwp-pages"></div>
+        </main>
+      </div>
+
+      <!-- 하단 상태바 -->
+      <footer class="hwp-statusbar">
+        <div class="hwp-status-group">
+          <span id="status-doc">문서 준비 중...</span>
+          <span id="status-cursor">위치 없음</span>
+        </div>
+        <div class="hwp-status-group">
+          <span id="status-save">저장됨</span>
+        </div>
+      </footer>
+
+      <!-- 숨김 IME 입력기 -->
+      <textarea id="ime-input" class="hwp-ime-input" aria-label="한글 입력" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+
+      <!-- 암호 입력 모달 -->
+      <div id="modal-password" class="hwp-modal-backdrop" role="dialog" aria-modal="true">
+        <form id="form-password" class="hwp-modal">
+          <h3>암호로 보호된 문서</h3>
+          <p>이 한글 문서를 열려면 비밀번호를 입력하세요.</p>
+          <input id="input-password" type="password" class="hwp-input" placeholder="비밀번호 입력" autocomplete="off" />
+          <div id="label-password-error" class="hwp-modal-error"></div>
+          <div class="hwp-modal-actions">
+            <button type="submit" class="hwp-btn hwp-btn-primary">문서 열기</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 오류 모달 -->
+      <div id="modal-error" class="hwp-modal-backdrop" role="dialog" aria-modal="true">
+        <div class="hwp-modal">
+          <h3>문서를 열 수 없습니다</h3>
+          <p id="label-error-detail"></p>
+          <div class="hwp-modal-actions">
+            <button type="button" id="btn-error-retry" class="hwp-btn hwp-btn-primary">다시 시도</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 로딩 오버레이 -->
+      <div id="loading-overlay" class="hwp-loading is-open">
+        <span id="label-loading">한글 문서 엔진을 불러오는 중입니다...</span>
+      </div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

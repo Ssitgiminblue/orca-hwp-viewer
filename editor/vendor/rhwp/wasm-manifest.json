@@ -1,0 +1,14 @@
+{
+  "version": "0.9.1",
+  "variant": "slim-no-pdf-import",
+  "features": [
+    "console_error_panic_hook",
+    "wasm-api"
+  ],
+  "encoding": "gzip",
+  "rawBytes": 12478707,
+  "compressedBytes": 5047867,
+  "parts": [
+    "rhwp_bg.wasm.gz.bin"
+  ]
+}
