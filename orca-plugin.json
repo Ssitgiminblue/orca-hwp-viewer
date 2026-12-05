@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "hwp-viewer",
   "name": "한글 뷰어·편집기",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Orca 안에서 .hwp, .hwpx, .hml 한글 문서를 바로 열고 편집합니다.",
   "license": "MIT",
   "icon": "images/icon.png",
