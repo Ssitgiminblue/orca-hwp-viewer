@@ -1,8 +1,10 @@
 # 한글 뷰어·편집기 (`orca-hwp-viewer`)
 
-Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서를 직접 열고 편집·내보내기할 수 있는 커스텀 에디터 플러그인입니다.
+> Powered by [`rhwp`](https://github.com/edwardkim/rhwp) (`@rhwp/core`) by Edward Kim
 
-[`@rhwp/core`](https://github.com/edwardkim/rhwp) `v0.9.1` Rust/WASM 엔진에서 불필요한 `pdf-import` 백엔드를 제외한 슬림 빌드와 단일 `gzip` 번들링을 적용해 전체 플러그인 배포 크기를 약 **6.05 MiB**(WASM `4.81 MiB` gzipped)로 줄였습니다.
+Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서를 직접 열고 편집·내보내기할 수 있는 커스텀 에디터 연동 플러그인입니다.
+
+이 저장소는 순수 Rust/WASM 한글 엔진인 Edward Kim의 [`edwardkim/rhwp`](https://github.com/edwardkim/rhwp) (`v0.9.1`) 위에 Orca 커스텀 에디터 UI, Canvas2D 뷰포트, macOS 한컴 로컬 폰트 브릿지를 얹은 래퍼(integration wrapper)입니다. 동봉된 WASM은 업스트림 `rhwp v0.9.1`의 원본 소스를 수정하지 않고 불필요한 `pdf-import` feature만 제외한 슬림 빌드와 단일 `gzip` 번들링을 적용해 전체 배포 크기를 약 **6.05 MiB**(WASM `4.81 MiB` gzipped)로 줄였습니다.
 
 ---
 
@@ -34,13 +36,27 @@ Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서�
 - **필수 환경**: Orca `>=1.4.248` (데스크톱 앱)
 - **선택 환경**: macOS 한컴오피스 HWP (`Hancom Office HWP.app` 미설치 시 시스템 명조·고딕 폰트로 폴백)
 
+### 일반 설치
+
+```bash
+# 로컬 폴더에서 설치 (또는 압축 해제한 배포 폴더 경로 지정)
+orca plugin install <폴더_경로>
+
+# 접근 권한이 있는 저장소에서 직접 설치
+orca plugin install https://github.com/Ssitgiminblue/orca-hwp-viewer
+```
+
+> macOS에서 `orca` 명령어가 `PATH`에 없다면 `/Applications/Orca.app/Contents/Resources/bin/orca` 경로로 실행하세요.
+
+### 개발 모드로 불러오기
+
 ```bash
 git clone https://github.com/Ssitgiminblue/orca-hwp-viewer.git
 cd orca-hwp-viewer
-orca plugin dev add .
+orca plugin dev load .
 ```
 
-> 이 플러그인은 로컬 폰트 스캔을 위해 `trusted-worker` 권한(`settings:own`)을 사용합니다. 최초 추가/실행 시 Orca의 권한 승인 안내에 따라 승인해야 하며, 코드 수정 후에는 `orca plugin dev reload .`로 다시 불러올 수 있습니다.
+> 이 플러그인은 로컬 폰트 스캔을 위해 `trusted-worker` 권한(`settings:own`)을 사용합니다. 최초 설치/실행 시 Orca의 권한 승인 안내에 따라 `--approve <fingerprint>`로 승인해야 하며, 코드 수정 후에는 `orca plugin dev reload .`로 다시 불러올 수 있습니다.
 
 ---
 
@@ -119,6 +135,15 @@ node scripts/sync-vendor.mjs
 
 ---
 
+## 감사의 말 (Credits)
+
+이 프로젝트의 모든 한글 문서 처리 핵심 기능은 **[Edward Kim](https://github.com/edwardkim)** 님의 **[`edwardkim/rhwp`](https://github.com/edwardkim/rhwp)** (`@rhwp/core v0.9.1`, MIT License) 프로젝트에 기반합니다.
+
+- **`rhwp` (`@rhwp/core`) 제공 범위**: 순수 Rust/WASM 기반 `.hwp` (5.x/3.x)·`.hwpx`·`.hml` 파싱, 레이아웃/페이지네이션 엔진, SVG 렌더링, 본문·표 편집 모델, 스냅샷 Undo/Redo, HWP/HWPX 직렬화 및 호환성 어댑터
+- **`orca-hwp-viewer` 추가 구현**: Orca 커스텀 에디터 브릿지(`orca.document.session`), Canvas2D HiDPI 뷰포트 및 페이지 LRU 캐시, macOS 한컴 로컬 폰트 스트리밍 워커(`trusted-worker`), 구형 한컴 TTF 조합형 `glyf` 바운딩 박스 보정, 무의존성 PDF 1.4 내보내기 및 에디터 UI
+
+---
+
 ## 라이선스
 
-플러그인 코드는 MIT 라이선스를 따릅니다. 동봉된 `@rhwp/core` 및 서드파티 크레이트 라이선스 고지는 [`editor/vendor/rhwp/LICENSE`](editor/vendor/rhwp/LICENSE)와 [`editor/vendor/rhwp/THIRD_PARTY_LICENSES.md`](editor/vendor/rhwp/THIRD_PARTY_LICENSES.md)를 참고하세요.
+플러그인 코드는 [`LICENSE`](LICENSE)(MIT License)를 따릅니다. 동봉된 `@rhwp/core` 및 서드파티 크레이트 라이선스 고지는 [`editor/vendor/rhwp/LICENSE`](editor/vendor/rhwp/LICENSE)와 [`editor/vendor/rhwp/THIRD_PARTY_LICENSES.md`](editor/vendor/rhwp/THIRD_PARTY_LICENSES.md)를 참고하세요.
