@@ -1,5 +1,6 @@
 import init, { HwpDocument } from './vendor/rhwp/rhwp.js';
 import type { ContentLossReport, DocumentInfo, SourceFormat } from './types';
+import { toExactArrayBuffer } from './utils';
 
 const SERIF_FALLBACK = `'AppleMyungjo', 'NanumMyeongjo', 'Noto Serif KR', 'Batang', serif`;
 const SANS_FALLBACK = `'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'NanumGothic', sans-serif`;
@@ -85,13 +86,9 @@ async function decompressGzipBytes(compressed: Uint8Array): Promise<Uint8Array> 
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('이 환경에서는 gzip WASM 해제를 지원하지 않습니다.');
   }
-  const ab =
-    compressed.buffer instanceof ArrayBuffer &&
-    compressed.byteOffset === 0 &&
-    compressed.byteLength === compressed.buffer.byteLength
-      ? compressed.buffer
-      : compressed.slice().buffer;
-  const stream = new Blob([ab]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const stream = new Blob([toExactArrayBuffer(compressed)])
+    .stream()
+    .pipeThrough(new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 

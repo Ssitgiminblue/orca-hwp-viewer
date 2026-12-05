@@ -68,10 +68,12 @@ hwp-viewer/
 │   ├── ttf-parser.ts         # OpenType name · OS/2 테이블 부분 파서
 │   └── fonts.test.ts         # 워커 · 폰트 메타데이터 테스트
 ├── editor/
-│   ├── index.html / styles.css / main.ts / main-helpers.ts / types.ts
+│   ├── index.html / styles.css / main.ts / types.ts / utils.ts
+│   ├── toolbar.ts / search-bar.ts / export-menu.ts
 │   ├── engine.ts             # gzip WASM 해제 초기화, Canvas measureTextWidth 심, 문서 열기/저장
 │   ├── renderer.ts           # Canvas2D 뷰포트 · HiDPI 줌 · 8쪽 LRU 캐시 · 하이퍼링크 hitTest
-│   ├── editor-controller.ts  # 커서 · 선택 · 한국어 IME · 본문/표 편집 · 서식 반영
+│   ├── editor-controller.ts  # 커서 · 선택 · 키보드/클립보드 · 본문/표 편집 제어
+│   ├── cursor-utils.ts / doc-ops.ts / ime-handler.ts # 커서 유틸 · WASM 편집 어댑터 · 한국어 IME
 │   ├── history.ts            # WASM 네이티브 스냅샷 Undo/Redo (타이핑 코얼레싱)
 │   ├── outline.ts            # 개요 · 책갈피 · 페이지 탐색 사이드바
 │   ├── search.ts             # 본문 · 표 셀 전수 검색 및 치환
@@ -84,6 +86,7 @@ hwp-viewer/
 │   ├── *.test.ts             # 에디터 단위 · 왕복 회귀 테스트
 │   └── vendor/rhwp/          # 슬림 빌드된 @rhwp/core JS/d.ts 및 rhwp_bg.wasm.gz.bin
 └── scripts/
+    ├── vendor-utils.mjs      # WASM gzip 압축 · 파트 분할 · 매니페스트/안전성 검증 공용 유틸
     ├── build-vendor-slim.mjs # rhwp v0.9.1 (pdf-import 제외) 커스텀 Rust WASM 슬림 빌드 스크립트
     └── sync-vendor.mjs       # npm @rhwp/core 표준 배포본 gzip 동기화 스크립트
 ```

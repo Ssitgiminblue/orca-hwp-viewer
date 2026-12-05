@@ -1,13 +1,20 @@
 import { assert, test } from 'orca/testing';
 import {
+  applyCharFormatToSelection,
+  readCharPropsAt,
+  readSelectionCharProps
+} from './doc-ops';
+import {
   exportDocumentBytes,
   initRhwpEngine,
   openHwpBytes,
   safeFreeDocument
 } from './engine';
+import { deriveDocumentBaseName } from './export-menu';
 import { exportToMarkdown, exportToPlainText } from './exporter';
 import { SnapshotHistory } from './history';
 import { findAllMatches, replaceAllMatches } from './search';
+import type { BodyCursor, CellCursor } from './types';
 
 async function loadWasmBytes(): Promise<Uint8Array> {
   const fs = await import('node:fs');
@@ -233,5 +240,121 @@ test('prevents body text from overlapping footnote area on multi-page footnote d
     } finally {
       safeFreeDocument(opened.doc);
     }
+  }
+});
+
+test('toggles char formatting ON/OFF across selection, mixed runs, multi-para, cell, and boundary carets', async () => {
+  const wasmBytes = await loadWasmBytes();
+  await initRhwpEngine(wasmBytes);
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  const noopBlocked = () => {};
+  const noopMutate = () => {};
+
+  try {
+    doc.insertText(0, 0, 0, '가나다라마바사');
+
+    // 1. L->R and R->L selection ON -> OFF across bold/italic/underline/strikethrough
+    const anchor1: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: 1 };
+    const caret4: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: 4 };
+
+    for (const flag of ['bold', 'italic', 'underline', 'strikethrough'] as const) {
+      assert.equal(Boolean(readSelectionCharProps(doc, anchor1, caret4)[flag]), false);
+      assert.equal(
+        applyCharFormatToSelection(doc, anchor1, caret4, { [flag]: true }, noopMutate, noopBlocked),
+        true
+      );
+      assert.equal(readSelectionCharProps(doc, anchor1, caret4)[flag], true);
+      assert.equal(readSelectionCharProps(doc, caret4, anchor1)[flag], true);
+      assert.equal(
+        applyCharFormatToSelection(doc, anchor1, caret4, { [flag]: false }, noopMutate, noopBlocked),
+        true
+      );
+      assert.equal(readSelectionCharProps(doc, anchor1, caret4)[flag], false);
+      assert.equal(readSelectionCharProps(doc, caret4, anchor1)[flag], false);
+    }
+
+    // 2. Mixed selection [0, 4) where [1, 4) is bold and [0, 1) is plain
+    applyCharFormatToSelection(doc, anchor1, caret4, { bold: true }, noopMutate, noopBlocked);
+    const start0: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: 0 };
+    assert.equal(readSelectionCharProps(doc, start0, caret4).bold, false);
+    applyCharFormatToSelection(doc, start0, caret4, { bold: true }, noopMutate, noopBlocked);
+    assert.equal(readSelectionCharProps(doc, start0, caret4).bold, true);
+    applyCharFormatToSelection(doc, start0, caret4, { bold: false }, noopMutate, noopBlocked);
+    assert.equal(readSelectionCharProps(doc, start0, caret4).bold, false);
+
+    // 3. Collapsed caret at trailing boundary of bold run [0, 3)
+    const end3: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: 3 };
+    applyCharFormatToSelection(doc, start0, end3, { bold: true }, noopMutate, noopBlocked);
+    assert.equal(readCharPropsAt(doc, end3).bold, true);
+    assert.equal(readCharPropsAt(doc, end3, { bold: false }).bold, false);
+
+    // 4. Multi-paragraph selection starting at end of paragraph 0
+    doc.insertParagraph(0, 1, 0);
+    doc.insertText(0, 1, 0, '둘째줄텍스트');
+    const len0 = doc.getParagraphLength(0, 0);
+    const p0End: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: len0 };
+    const p1Start: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 1, charOffset: 0 };
+    const p1End: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 1, charOffset: 3 };
+    assert.equal(readSelectionCharProps(doc, p0End, p1End).bold, false);
+    applyCharFormatToSelection(doc, p1Start, p1End, { bold: true }, noopMutate, noopBlocked);
+    assert.equal(readSelectionCharProps(doc, p0End, p1End).bold, true);
+    applyCharFormatToSelection(doc, p0End, p1End, { bold: false }, noopMutate, noopBlocked);
+    assert.equal(readSelectionCharProps(doc, p0End, p1End).bold, false);
+
+    // 5. Table cell selection Bold ON -> OFF
+    const tbl = JSON.parse(doc.createTable(0, 1, 6, 2, 2)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+    };
+    assert.equal(tbl.ok, true);
+    doc.insertTextInCell(0, tbl.paraIdx, tbl.controlIdx, 0, 0, 0, '셀내용입니다');
+    const cellA: CellCursor = {
+      kind: 'cell',
+      sectionIndex: 0,
+      parentParaIndex: tbl.paraIdx,
+      controlIndex: tbl.controlIdx,
+      cellIndex: 0,
+      cellParaIndex: 0,
+      charOffset: 1
+    };
+    const cellB: CellCursor = { ...cellA, charOffset: 4 };
+    assert.equal(readSelectionCharProps(doc, cellA, cellB).bold, false);
+    assert.equal(
+      applyCharFormatToSelection(doc, cellA, cellB, { bold: true }, noopMutate, noopBlocked),
+      true
+    );
+    assert.equal(readSelectionCharProps(doc, cellA, cellB).bold, true);
+    assert.equal(readSelectionCharProps(doc, cellB, cellA).bold, true);
+    assert.equal(
+      applyCharFormatToSelection(doc, cellA, cellB, { bold: false }, noopMutate, noopBlocked),
+      true
+    );
+    assert.equal(readSelectionCharProps(doc, cellA, cellB).bold, false);
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('deriveDocumentBaseName prefers host fileName, then doc heading/text, then fallback', async () => {
+  const wasmBytes = await loadWasmBytes();
+  await initRhwpEngine(wasmBytes);
+
+  const empty = openHwpBytes(new Uint8Array(0), 'hwpx');
+  try {
+    assert.equal(deriveDocumentBaseName(null), '한글 문서');
+    assert.equal(deriveDocumentBaseName(empty.doc), '한글 문서');
+    assert.equal(deriveDocumentBaseName(empty.doc, '/sample/dir/최종_제안서.hwpx'), '최종_제안서');
+
+    empty.doc.insertText(0, 0, 0, '2026학년도/1학기 강의계획서\n세부 내용');
+    assert.equal(deriveDocumentBaseName(empty.doc, null), '2026학년도 1학기 강의계획서');
+    assert.equal(
+      deriveDocumentBaseName(empty.doc, '/sample/dir/별도파일명.hwp'),
+      '별도파일명'
+    );
+  } finally {
+    safeFreeDocument(empty.doc);
   }
 });

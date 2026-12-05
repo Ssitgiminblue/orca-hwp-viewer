@@ -1,5 +1,6 @@
 import { detectFormatFromBytes, normalizeSourceFormat } from './engine';
 import type { SourceFormat } from './types';
+import { toExactArrayBuffer } from './utils';
 
 export interface DocumentPayload {
   bytes: Uint8Array;
@@ -9,10 +10,25 @@ export interface DocumentPayload {
 export interface DocumentBridge {
   readonly current: DocumentPayload;
   readonly readOnly: boolean;
+  readonly fileName: string | null;
   commitChange(bytes: Uint8Array, fileType: SourceFormat): void;
   flush(): Promise<void>;
   onExternalReplace(handler: (next: DocumentPayload) => void): () => void;
   dispose(): void;
+}
+
+function extractHostFileName(doc: unknown): string | null {
+  if (!doc || typeof doc !== 'object') {
+    return null;
+  }
+  const record = doc as Record<string, unknown>;
+  for (const key of ['fileName', 'name', 'path'] as const) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return null;
 }
 
 function toUint8Array(content: { kind: 'text'; text: string } | { kind: 'bytes'; bytes: ArrayBuffer }): Uint8Array {
@@ -20,12 +36,6 @@ function toUint8Array(content: { kind: 'text'; text: string } | { kind: 'bytes';
     return new Uint8Array(content.bytes.slice(0));
   }
   return new TextEncoder().encode(content.text);
-}
-
-function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
 }
 
 /**
@@ -41,6 +51,7 @@ export async function startDocumentBridge(options?: {
   }
 
   const initialDoc = await docApi.get();
+  let currentFileName = extractHostFileName(initialDoc);
   let hintedType: SourceFormat = initialDoc.fileType
     ? normalizeSourceFormat(initialDoc.fileType)
     : 'hwpx';
@@ -66,6 +77,12 @@ export async function startDocumentBridge(options?: {
   }
 
   const listeners = new Set<(next: DocumentPayload) => void>();
+  const docChangeSub = docApi.onDidChange((doc) => {
+    const nextName = extractHostFileName(doc);
+    if (nextName) {
+      currentFileName = nextName;
+    }
+  });
   const replaceSub = session.onReplace((next) => {
     for (const listener of listeners) {
       listener(next);
@@ -78,6 +95,9 @@ export async function startDocumentBridge(options?: {
     },
     get readOnly() {
       return session.readOnly;
+    },
+    get fileName() {
+      return currentFileName;
     },
     commitChange(bytes: Uint8Array, fileType: SourceFormat) {
       if (session.readOnly) {
@@ -99,6 +119,7 @@ export async function startDocumentBridge(options?: {
       };
     },
     dispose() {
+      docChangeSub.dispose();
       replaceSub.dispose();
       listeners.clear();
       session.dispose();

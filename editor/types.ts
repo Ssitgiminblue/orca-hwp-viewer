@@ -55,11 +55,6 @@ export interface CellCursor {
 
 export type CursorPosition = BodyCursor | CellCursor;
 
-export interface SelectionRange {
-  anchor: CursorPosition;
-  focus: CursorPosition;
-}
-
 export interface CursorRect {
   pageIndex: number;
   x: number;

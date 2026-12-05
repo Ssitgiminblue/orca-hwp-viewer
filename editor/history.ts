@@ -1,4 +1,5 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
+import { clonePosOrNull } from './cursor-utils';
 import type { CursorPosition } from './types';
 
 interface SnapshotEntry {
@@ -10,19 +11,6 @@ interface SnapshotEntry {
 
 const DEFAULT_MAX_SNAPSHOTS = 24;
 const COALESCE_WINDOW_MS = 500;
-
-function cloneCaret(caret: CursorPosition | null): CursorPosition | null {
-  if (!caret) {
-    return null;
-  }
-  if (caret.kind === 'body') {
-    return { ...caret };
-  }
-  return {
-    ...caret,
-    cellPath: caret.cellPath ? caret.cellPath.map((step) => ({ ...step })) : undefined
-  };
-}
 
 /**
  * Manages WASM document snapshots for multi-step Undo/Redo while respecting
@@ -74,7 +62,7 @@ export class SnapshotHistory {
     const id = doc.saveSnapshot();
     this.undoStack.push({
       id,
-      caret: cloneCaret(caretBefore),
+      caret: clonePosOrNull(caretBefore),
       at: now,
       coalesceKey
     });
@@ -104,11 +92,11 @@ export class SnapshotHistory {
       }
       this.redoStack.push({
         id: redoId,
-        caret: cloneCaret(currentCaret),
+        caret: clonePosOrNull(currentCaret),
         at: Date.now()
       });
       this.safeDiscard(doc, target.id);
-      return { ok: true, caret: cloneCaret(target.caret) };
+      return { ok: true, caret: clonePosOrNull(target.caret) };
     } catch {
       this.safeDiscard(doc, redoId);
       this.undoStack.push(target);
@@ -133,11 +121,11 @@ export class SnapshotHistory {
       }
       this.undoStack.push({
         id: undoId,
-        caret: cloneCaret(currentCaret),
+        caret: clonePosOrNull(currentCaret),
         at: Date.now()
       });
       this.safeDiscard(doc, target.id);
-      return { ok: true, caret: cloneCaret(target.caret) };
+      return { ok: true, caret: clonePosOrNull(target.caret) };
     } catch {
       this.safeDiscard(doc, undoId);
       this.redoStack.push(target);

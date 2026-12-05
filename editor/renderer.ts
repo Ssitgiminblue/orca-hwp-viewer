@@ -2,6 +2,7 @@ import type { HwpDocument } from './vendor/rhwp/rhwp.js';
 import { parseJsonSafe } from './engine';
 import { isSafeExternalUrl } from './sanitize';
 import type { CursorRect, HitTestResponse, PageInfo, SelectionRect, ZoomMode } from './types';
+import { DEFAULT_A4_HEIGHT, DEFAULT_A4_WIDTH, defaultPageInfo } from './utils';
 
 interface PageSlot {
   pageIndex: number;
@@ -31,7 +32,6 @@ export class PageViewport {
   private zoomScale = 1;
   private zoomRedrawTimer: ReturnType<typeof setTimeout> | null = null;
   private currentPage = 0;
-  private darkPaper = false;
   private caretOverlay: CursorRect | null = null;
   private selectionOverlays: SelectionRect[] = [];
   private searchOverlays: SelectionRect[] = [];
@@ -85,7 +85,6 @@ export class PageViewport {
   }
 
   setDarkPaper(enabled: boolean): void {
-    this.darkPaper = enabled;
     this.pagesEl.classList.toggle('hwp-dark-paper', enabled);
   }
 
@@ -279,17 +278,7 @@ export class PageViewport {
   }
 
   private readPageInfo(doc: HwpDocument, pageIndex: number): PageInfo {
-    const raw = doc.getPageInfo(pageIndex);
-    return parseJsonSafe<PageInfo>(raw, {
-      pageIndex,
-      width: 793.7,
-      height: 1122.5,
-      sectionIndex: 0,
-      marginLeft: 113.4,
-      marginRight: 113.4,
-      marginTop: 75.6,
-      marginBottom: 56.7
-    });
+    return parseJsonSafe<PageInfo>(doc.getPageInfo(pageIndex), defaultPageInfo(pageIndex));
   }
 
   private createSlot(pageIndex: number, info: PageInfo): PageSlot {
@@ -344,8 +333,8 @@ export class PageViewport {
 
   private recomputeZoom(): void {
     const first = this.slots[0]?.info;
-    const baseW = first?.width ?? 793.7;
-    const baseH = first?.height ?? 1122.5;
+    const baseW = first?.width ?? DEFAULT_A4_WIDTH;
+    const baseH = first?.height ?? DEFAULT_A4_HEIGHT;
     const availW = Math.max(240, this.scrollEl.clientWidth - 48);
     const availH = Math.max(240, this.scrollEl.clientHeight - 40);
 

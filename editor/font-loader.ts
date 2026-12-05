@@ -7,6 +7,7 @@ import type {
   FontSourceKind
 } from '../shared/protocol';
 import { repairTrueTypeFont } from './ttf-repair';
+import { decodeBase64ToBytes, toExactArrayBuffer } from './utils';
 
 const CHUNK_SIZE = 650 * 1024;
 const MAX_RATE_LIMIT_RETRIES = 6;
@@ -31,15 +32,6 @@ function needsIpcStreaming(source: FontSourceKind): boolean {
 
 function normalizeKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, '');
-}
-
-function decodeBase64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
 }
 
 function delay(ms: number): Promise<void> {
@@ -300,12 +292,7 @@ export class HostFontLoader {
 
     let registered = 0;
     repairTrueTypeFont(bytes);
-    const ab =
-      bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.slice().buffer;
+    const ab = toExactArrayBuffer(bytes);
 
     for (const alias of aliases) {
       if (!alias) continue;

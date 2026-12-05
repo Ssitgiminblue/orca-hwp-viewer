@@ -1,6 +1,7 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
 import { parseJsonSafe } from './engine';
 import type { PageInfo } from './types';
+import { decodeBase64ToBytes, defaultPageInfo } from './utils';
 
 export interface PdfPageImage {
   widthPt: number;
@@ -44,12 +45,7 @@ async function canvasToJpegBytes(
   if (comma === -1) {
     throw new Error('캔버스를 JPEG로 인코딩하지 못했습니다.');
   }
-  const binary = atob(dataUrl.slice(comma + 1));
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
+  return decodeBase64ToBytes(dataUrl.slice(comma + 1));
 }
 
 /**
@@ -173,16 +169,7 @@ export async function exportDocumentToPdfBytes(
 
   try {
     for (let i = 0; i < pageCount; i++) {
-      const info = parseJsonSafe<PageInfo>(doc.getPageInfo(i), {
-        pageIndex: i,
-        width: 793.7,
-        height: 1122.5,
-        sectionIndex: 0,
-        marginLeft: 113.4,
-        marginRight: 113.4,
-        marginTop: 75.6,
-        marginBottom: 56.7
-      });
+      const info = parseJsonSafe<PageInfo>(doc.getPageInfo(i), defaultPageInfo(i));
 
       const widthPt = (Math.max(100, info.width) * 72) / 96;
       const heightPt = (Math.max(100, info.height) * 72) / 96;
