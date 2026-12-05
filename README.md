@@ -1,5 +1,8 @@
 # 한글 뷰어·편집기 (`orca-hwp-viewer`)
 
+[![Powered by rhwp](https://img.shields.io/badge/Powered%20by-rhwp%20v0.9.1-1f6feb)](https://github.com/edwardkim/rhwp)
+![Built with Antigravity](https://img.shields.io/badge/Built%20with-Antigravity%20%28Google%20DeepMind%29-4285F4?logo=googlegemini&logoColor=white)
+
 > Powered by [`rhwp`](https://github.com/edwardkim/rhwp) (`@rhwp/core`) by Edward Kim
 
 Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서를 직접 열고 편집·내보내기할 수 있는 커스텀 에디터 연동 플러그인입니다.
@@ -173,6 +176,7 @@ node scripts/sync-vendor.mjs
 
 - **`rhwp` (`@rhwp/core`) 제공 범위**: 순수 Rust/WASM 기반 `.hwp` (5.x/3.x)·`.hwpx`·`.hml` 파싱, 레이아웃/페이지네이션 엔진, SVG 렌더링, 본문·표 편집 모델, 스냅샷 Undo/Redo, HWP/HWPX 직렬화 및 호환성 어댑터
 - **`orca-hwp-viewer` 추가 구현**: Orca 커스텀 에디터 브릿지(`orca.document.session`), Canvas2D HiDPI 뷰포트 및 페이지 LRU 캐시, macOS · Windows · Linux 로컬 폰트 스캔 및 스트리밍 워커(`trusted-worker`), 구형 한컴 TTF 조합형 `glyf` 바운딩 박스 보정, 무의존성 PDF 1.4 내보내기, 에디터 UI 및 원클릭 설치 스크립트
+- **AI 공동 개발 (Collaborator)**: **Antigravity (Google DeepMind)** — 아키텍처 설계, UI·에디터·TTF 보정 구현, WASM 슬림 빌드 및 크로스플랫폼 패키징 협업
 
 ---
 
