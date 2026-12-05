@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { homedir, platform as osPlatform } from 'node:os';
+import { extname, join, posix, win32 } from 'node:path';
 import type {
   FontCatalogResponse,
   FontFaceRecord,
@@ -46,29 +46,111 @@ function normalizeKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, '');
 }
 
-function getSearchRoots(extraFontDirsRaw: string): SearchRoot[] {
-  const roots: SearchRoot[] = [
-    {
-      dir: '/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/Install',
-      source: 'hancom'
-    },
-    {
-      dir: '/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/Hwp',
-      source: 'hancom'
-    },
-    {
-      dir: '/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/All',
-      source: 'hancom'
-    },
-    {
-      dir: join(homedir(), 'Library', 'Fonts'),
-      source: 'user'
-    },
-    {
-      dir: '/Library/Fonts',
-      source: 'system'
+export interface SearchRootEnv {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  exists?: (path: string) => boolean;
+  listDirs?: (path: string) => string[];
+}
+
+function defaultListSubdirs(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+function pushUniqueRoot(
+  roots: SearchRoot[],
+  seen: Set<string>,
+  dir: string,
+  source: FontSourceKind,
+  platform: NodeJS.Platform
+): void {
+  const pathMod = platform === 'win32' ? win32 : posix;
+  const trimmed = dir.trim();
+  if (!trimmed) return;
+  const normalized = pathMod.normalize(trimmed);
+  const key = platform === 'win32' ? normalized.toLowerCase() : normalized;
+  if (seen.has(key)) return;
+  seen.add(key);
+  roots.push({ dir: normalized, source });
+}
+
+export function getSearchRoots(extraFontDirsRaw = '', opts: SearchRootEnv = {}): SearchRoot[] {
+  const platform = opts.platform ?? osPlatform();
+  const homeDir = opts.homeDir ?? homedir();
+  const env = opts.env ?? process.env;
+  const checkExists = opts.exists ?? existsSync;
+  const listDirs = opts.listDirs ?? defaultListSubdirs;
+  const pathMod = platform === 'win32' ? win32 : posix;
+
+  const roots: SearchRoot[] = [];
+  const seen = new Set<string>();
+  const add = (dir: string, source: FontSourceKind) =>
+    pushUniqueRoot(roots, seen, dir, source, platform);
+
+  if (platform === 'darwin') {
+    add('/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/Install', 'hancom');
+    add('/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/Hwp', 'hancom');
+    add('/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/All', 'hancom');
+    add(pathMod.join(homeDir, 'Library', 'Fonts'), 'user');
+    add('/Library/Fonts', 'system');
+  } else if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim() || pathMod.join(homeDir, 'AppData', 'Local');
+    add(pathMod.join(localAppData, 'Microsoft', 'Windows', 'Fonts'), 'user');
+
+    const systemRoot = env.SystemRoot?.trim() || env.WINDIR?.trim() || 'C:\\Windows';
+    add(pathMod.join(systemRoot, 'Fonts'), 'system');
+
+    const baseCandidates = [
+      env['ProgramFiles(x86)'],
+      env.ProgramFiles,
+      env['CommonProgramFiles(x86)'],
+      env.CommonProgramFiles,
+      env.ProgramData
+    ];
+    const seenBases = new Set<string>();
+    for (const rawBase of baseCandidates) {
+      const base = rawBase?.trim();
+      if (!base) continue;
+      const normalizedBase = pathMod.normalize(base);
+      const baseKey = normalizedBase.toLowerCase();
+      if (seenBases.has(baseKey)) continue;
+      seenBases.add(baseKey);
+
+      const hncDir = pathMod.join(normalizedBase, 'Hnc');
+      if (!checkExists(hncDir)) continue;
+
+      const directTtf = pathMod.join(hncDir, 'Shared', 'TTF');
+      if (checkExists(directTtf)) {
+        add(directTtf, 'hancom');
+      }
+
+      for (const sub1 of listDirs(hncDir)) {
+        const dir1 = pathMod.join(hncDir, sub1);
+        const ttf1 = pathMod.join(dir1, 'Shared', 'TTF');
+        if (checkExists(ttf1)) {
+          add(ttf1, 'hancom');
+        }
+        for (const sub2 of listDirs(dir1)) {
+          const ttf2 = pathMod.join(dir1, sub2, 'Shared', 'TTF');
+          if (checkExists(ttf2)) {
+            add(ttf2, 'hancom');
+          }
+        }
+      }
     }
-  ];
+  } else {
+    add(pathMod.join(homeDir, '.local', 'share', 'fonts'), 'user');
+    add(pathMod.join(homeDir, '.fonts'), 'user');
+    add('/usr/local/share/fonts', 'system');
+    add('/usr/share/fonts', 'system');
+  }
 
   const extra = extraFontDirsRaw
     .split(/[,\n]/)
@@ -76,8 +158,9 @@ function getSearchRoots(extraFontDirsRaw: string): SearchRoot[] {
     .filter(Boolean);
 
   for (const dir of extra) {
-    const expanded = dir.startsWith('~/') ? join(homedir(), dir.slice(2)) : resolve(dir);
-    roots.push({ dir: expanded, source: 'custom' });
+    const isHomeRel = dir.startsWith('~/') || (platform === 'win32' && dir.startsWith('~\\'));
+    const expanded = isHomeRel ? pathMod.join(homeDir, dir.slice(2)) : pathMod.resolve(dir);
+    add(expanded, 'custom');
   }
 
   return roots;
@@ -130,8 +213,12 @@ function sourceRank(source: FontSourceKind): number {
   }
 }
 
-export async function scanInstalledFonts(extraFontDirsRaw = ''): Promise<FontScanResult> {
-  const roots = getSearchRoots(extraFontDirsRaw);
+export async function scanInstalledFonts(
+  extraFontDirsRaw = '',
+  opts: SearchRootEnv = {}
+): Promise<FontScanResult> {
+  const checkExists = opts.exists ?? existsSync;
+  const roots = getSearchRoots(extraFontDirsRaw, opts);
   const scannedDirs: string[] = [];
   const filesById = new Map<string, InternalFontLocation>();
   const dedupFaces = new Set<string>();
@@ -146,7 +233,7 @@ export async function scanInstalledFonts(extraFontDirsRaw = ''): Promise<FontSca
   >();
 
   for (const root of roots) {
-    if (!existsSync(root.dir)) {
+    if (!checkExists(root.dir)) {
       continue;
     }
     scannedDirs.push(root.dir);

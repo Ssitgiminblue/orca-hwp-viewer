@@ -4,7 +4,19 @@
 
 Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서를 직접 열고 편집·내보내기할 수 있는 커스텀 에디터 연동 플러그인입니다.
 
-이 저장소는 순수 Rust/WASM 한글 엔진인 Edward Kim의 [`edwardkim/rhwp`](https://github.com/edwardkim/rhwp) (`v0.9.1`) 위에 Orca 커스텀 에디터 UI, Canvas2D 뷰포트, macOS 한컴 로컬 폰트 브릿지를 얹은 래퍼(integration wrapper)입니다. 동봉된 WASM은 업스트림 `rhwp v0.9.1`의 원본 소스를 수정하지 않고 불필요한 `pdf-import` feature만 제외한 슬림 빌드와 단일 `gzip` 번들링을 적용해 전체 배포 크기를 약 **6.05 MiB**(WASM `4.81 MiB` gzipped)로 줄였습니다.
+이 저장소는 순수 Rust/WASM 한글 엔진인 Edward Kim의 [`edwardkim/rhwp`](https://github.com/edwardkim/rhwp) (`v0.9.1`) 위에 Orca 커스텀 에디터 UI, Canvas2D 뷰포트, macOS · Windows · Linux 로컬 폰트 연동을 얹은 래퍼(integration wrapper)입니다. 동봉된 WASM은 업스트림 `rhwp v0.9.1`의 원본 소스를 수정하지 않고 불필요한 `pdf-import` feature만 제외한 슬림 빌드와 단일 `gzip` 번들링을 적용해 전체 배포 크기를 약 **6.05 MiB**(WASM `4.81 MiB` gzipped)로 줄였습니다.
+
+---
+
+## 지원 환경 (macOS · Windows · Linux)
+
+- **공통 필수**: Orca 데스크톱 `>=1.4.248` (`Cmd/Ctrl` 단축키, Canvas2D 렌더링, PDF 내보내기 모두 OS 공통 지원)
+
+| 운영체제 | 로컬 한컴 폰트 동작 | 툴바 글꼴 드롭다운 & 보정 |
+| :--- | :--- | :--- |
+| **macOS** | 한컴오피스 앱 패키지(`/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/{Install,Hwp,All}`) 내부 폰트를 워커가 청크 스트리밍으로 브라우저에 공급 *(미설치 시 시스템 명조·고딕 폴백)* | 한컴·사용자(`~/Library/Fonts`)·시스템(`/Library/Fonts`) 폰트 자동 목록화 및 구형 한컴 TTF `-145` 바운딩 박스 보정 |
+| **Windows** | 한컴오피스·한컴 뷰어 설치 시 `C:\Windows\Fonts` 등에 등록된 한컴 폰트를 OS DirectWrite로 즉시 렌더링 | Windows 사용자(`%LOCALAPPDATA%\Microsoft\Windows\Fonts`)·시스템(`%SystemRoot%\Fonts`) 폰트 및 한컴 공유 폴더(`Hnc\...\Shared\TTF`)를 스캔해 툴바 목록에 자동 표시 *(IPC 불필요한 OS 폰트는 전송 생략)* |
+| **Linux** | 시스템·사용자 폰트(`~/.local/share/fonts`, `~/.fonts`, `/usr/share/fonts`) 기반 렌더링 및 폴백 | 설치된 사용자/시스템 TTF·OTF 목록화 + `extraFontDirs` 추가 폴더 스트리밍 지원 |
 
 ---
 
@@ -19,8 +31,8 @@ Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서�
 - **문서 생성 · 입력**: 새 한글 문서(`.hwpx`) 생성, 클릭 캐럿 · 드래그 · `Shift` 범위 선택, 한국어 IME 조합 입력, `Cmd/Ctrl+S` 저장 및 외부 파일 변경 시 스크롤 보존 리로드
 - **서식 · 표 · 검색**: 다중 문단 글자 서식(글꼴·크기·굵게·기울임·밑줄·취소선·글자색·음영색), 문단 정렬·줄간격·스타일 변경, 표 삽입 및 행/열 추가·삭제, WASM 스냅샷 기반 다단계 실행 취소/다시 실행, 본문·표 셀 전체 찾기 및 단일/전체 바꾸기
 
-### macOS 한컴 로컬 폰트 연동 & 보정
-- **선택적 스트리밍**: `trusted-worker`가 macOS `/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/{Install,Hwp,All}` 및 추가 폰트 폴더(`extraFontDirs`)의 OpenType 메타데이터만 먼저 읽고, 문서 열기 시 기본 굵기(Regular)만 불러옵니다. (OS 시스템·사용자 폰트는 IPC 전송 생략, Bold 등 추가 굵기는 툴바 **B** 버튼 클릭 시 지연 로드)
+### 로컬 폰트 연동 & 보정
+- **크로스플랫폼 스캔 & 선택적 스트리밍**: `trusted-worker`가 OS별(macOS · Windows · Linux) 한컴·사용자·시스템 폰트 및 추가 폰트 폴더(`extraFontDirs`)의 OpenType 메타데이터만 먼저 읽습니다. OS 시스템·사용자 폰트는 브라우저가 직접 사용하므로 IPC 전송을 생략하고, macOS 앱 번들 내 한컴 폰트 및 사용자 지정(`custom`) 폰트만 문서 열기 시 기본 굵기(Regular)부터 선택 스트리밍합니다. *(Bold 등 추가 굵기는 툴바 **B** 버튼 클릭 시 지연 로드)*
 - **구형 한컴 TTF 바운딩 박스 보정**: `HBatang.TTF`, `HDotum.TTF` 등 구형 한컴 폰트 9종에 존재하는 조합형 한글 `glyf` 헤더 `-145` FUnit 오프셋 버그(macOS CoreText/Skia에서 `균`·`뚝`·`춤`·`술` 등의 윗부분이 잘리는 현상)를 브라우저 로드 직전 메모리상에서 자동 보정합니다(`editor/ttf-repair.ts`).
 
 ### 내보내기
@@ -33,22 +45,39 @@ Orca 데스크톱(`>=1.4.248`) 안에서 `.hwp`, `.hwpx`, `.hml` 한글 문서�
 
 ## 설치 및 실행 (Orca)
 
-- **필수 환경**: Orca `>=1.4.248` (데스크톱 앱)
-- **선택 환경**: macOS 한컴오피스 HWP (`Hancom Office HWP.app` 미설치 시 시스템 명조·고딕 폰트로 폴백)
+- **필수 환경**: Orca 데스크톱 `>=1.4.248`
+- **선택 환경**: 한컴오피스 HWP 또는 한컴 뷰어 *(미설치 시에도 기본 한글/시스템 폰트로 정상 열람·편집 가능)*
 
-### 일반 설치
+### 방법 1. CLI 한 줄 설치 (가장 간단 — macOS · Windows 공통)
+
+Orca 내장 터미널이나 시스템 터미널에서 아래 명령을 실행합니다.
 
 ```bash
-# 로컬 폴더에서 설치 (또는 압축 해제한 배포 폴더 경로 지정)
-orca plugin install <폴더_경로>
-
-# 접근 권한이 있는 저장소에서 직접 설치
-orca plugin install https://github.com/Ssitgiminblue/orca-hwp-viewer
+orca plugin install Ssitgiminblue/orca-hwp-viewer
 ```
 
-> macOS에서 `orca` 명령어가 `PATH`에 없다면 `/Applications/Orca.app/Contents/Resources/bin/orca` 경로로 실행하세요.
+> macOS에서 `orca` 명령어가 `PATH`에 없다면 전체 경로로 실행하세요:
+> ```bash
+> /Applications/Orca.app/Contents/Resources/bin/orca plugin install Ssitgiminblue/orca-hwp-viewer
+> ```
 
-### 개발 모드로 불러오기
+### 방법 2. 설치 스크립트 실행 (ZIP 압축 해제 또는 클론 폴더)
+
+배포용 ZIP 압축을 해제하거나 저장소를 내려받은 뒤 OS에 맞는 스크립트를 실행합니다.
+
+- **macOS / Linux** (터미널에서 실행):
+  ```bash
+  ./install.sh
+  # 또는: bash install.sh
+  ```
+- **Windows** (탐색기에서 `install.bat` 더블클릭 또는 명령 프롬프트/PowerShell에서 실행):
+  ```bat
+  install.bat
+  ```
+
+> 스크립트가 `orca` CLI를 자동 탐지해 설치를 진행하며, 최초 실행 시 `trusted-worker` / `settings:own` 권한 승인이 필요하면 권한 내역을 출력한 뒤 `y` 입력 시 승인을 완료합니다. *(원격 저장소 기준으로 설치하려면 `--github` 인자를 붙여 실행하세요.)*
+
+### 방법 3. 개발 모드로 불러오기
 
 ```bash
 git clone https://github.com/Ssitgiminblue/orca-hwp-viewer.git
@@ -56,7 +85,7 @@ cd orca-hwp-viewer
 orca plugin dev load .
 ```
 
-> 이 플러그인은 로컬 폰트 스캔을 위해 `trusted-worker` 권한(`settings:own`)을 사용합니다. 최초 설치/실행 시 Orca의 권한 승인 안내에 따라 `--approve <fingerprint>`로 승인해야 하며, 코드 수정 후에는 `orca plugin dev reload .`로 다시 불러올 수 있습니다.
+> 코드 수정 후에는 `orca plugin dev reload .`로 바로 다시 불러올 수 있습니다.
 
 ---
 
@@ -75,14 +104,17 @@ orca plugin dev load .
 ```text
 hwp-viewer/
 ├── orca-plugin.json          # Orca 플러그인 매니페스트 (trusted-worker, customEditors, newFiles)
+├── LICENSE                   # 플러그인 MIT 라이선스
+├── install.sh                # macOS / Linux용 원클릭 설치 스크립트
+├── install.bat               # Windows용 원클릭 설치 스크립트
 ├── images/icon.png           # 플러그인 · 에디터 아이콘
 ├── shared/
 │   └── protocol.ts           # 에디터 <-> 워커 RPC 요청/응답 타입
 ├── worker/
 │   ├── index.ts              # fonts.catalog / fonts.readChunk 핸들러 (650 KB 청크 스트리밍)
-│   ├── font-scanner.ts       # 한컴 · 시스템 · 추가 폰트 디렉토리 스캔 및 우선순위 중복 제거
+│   ├── font-scanner.ts       # macOS · Windows · Linux 한컴·시스템·사용자 폰트 디렉토리 스캔 및 우선순위 중복 제거
 │   ├── ttf-parser.ts         # OpenType name · OS/2 테이블 부분 파서
-│   └── fonts.test.ts         # 워커 · 폰트 메타데이터 테스트
+│   └── fonts.test.ts         # 워커 · 크로스플랫폼 폰트 스캐너 테스트
 ├── editor/
 │   ├── index.html / styles.css / main.ts / types.ts / utils.ts
 │   ├── toolbar.ts / search-bar.ts / export-menu.ts
@@ -140,7 +172,7 @@ node scripts/sync-vendor.mjs
 이 프로젝트의 모든 한글 문서 처리 핵심 기능은 **[Edward Kim](https://github.com/edwardkim)** 님의 **[`edwardkim/rhwp`](https://github.com/edwardkim/rhwp)** (`@rhwp/core v0.9.1`, MIT License) 프로젝트에 기반합니다.
 
 - **`rhwp` (`@rhwp/core`) 제공 범위**: 순수 Rust/WASM 기반 `.hwp` (5.x/3.x)·`.hwpx`·`.hml` 파싱, 레이아웃/페이지네이션 엔진, SVG 렌더링, 본문·표 편집 모델, 스냅샷 Undo/Redo, HWP/HWPX 직렬화 및 호환성 어댑터
-- **`orca-hwp-viewer` 추가 구현**: Orca 커스텀 에디터 브릿지(`orca.document.session`), Canvas2D HiDPI 뷰포트 및 페이지 LRU 캐시, macOS 한컴 로컬 폰트 스트리밍 워커(`trusted-worker`), 구형 한컴 TTF 조합형 `glyf` 바운딩 박스 보정, 무의존성 PDF 1.4 내보내기 및 에디터 UI
+- **`orca-hwp-viewer` 추가 구현**: Orca 커스텀 에디터 브릿지(`orca.document.session`), Canvas2D HiDPI 뷰포트 및 페이지 LRU 캐시, macOS · Windows · Linux 로컬 폰트 스캔 및 스트리밍 워커(`trusted-worker`), 구형 한컴 TTF 조합형 `glyf` 바운딩 박스 보정, 무의존성 PDF 1.4 내보내기, 에디터 UI 및 원클릭 설치 스크립트
 
 ---
 
