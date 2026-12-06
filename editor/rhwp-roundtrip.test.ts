@@ -31,7 +31,14 @@ import { deriveDocumentBaseName } from './export-menu';
 import { exportPageSvg, exportToMarkdown, exportToPlainText, exportToStandaloneHtml } from './exporter';
 import { SnapshotHistory } from './history';
 import { resolvePageLink } from './page-links';
-import { findAllMatches, replaceAllMatches, replaceMatchAt } from './search';
+import {
+  findAllMatches,
+  getMatchHighlightRects,
+  getMatchPageIndex,
+  matchStillMatches,
+  replaceAllMatches,
+  replaceMatchAt
+} from './search';
 import { countCodePoints, toExactArrayBuffer } from './utils';
 import type { BodyCursor, CellCursor, FootnoteCursor, HeaderFooterCursor, SelectionRect } from './types';
 
@@ -851,6 +858,106 @@ test('edits, formats, navigates, and round-trips header and footer content via W
       safeFreeDocument(reopened.doc);
     }
   } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('finds, highlights, verifies, and replaces matches across header, body, table cell, footnote, and footer', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  const history = new SnapshotHistory();
+  history.syncCapacity(doc);
+  try {
+    doc.insertText(0, 0, 0, '본문 TARGET 항목입니다.');
+
+    const tbl = JSON.parse(doc.createTable(0, 0, 14, 1, 1)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+    };
+    assert.equal(tbl.ok, true);
+    doc.insertTextInCell(0, tbl.paraIdx, tbl.controlIdx, 0, 0, 0, '셀 target 내부');
+
+    const fn = JSON.parse(doc.insertFootnote(0, 0, 2)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+    };
+    assert.equal(fn.ok, true);
+    doc.insertTextInFootnote(0, fn.paraIdx, fn.controlIdx, 0, 0, '😀 각주 TARGET 설명');
+
+    doc.createHeaderFooter(0, true, 0);
+    doc.insertTextInHeaderFooter(0, true, 0, 0, 0, '😀 머리말 TARGET 제목');
+
+    doc.createHeaderFooter(0, false, 0);
+    doc.insertTextInHeaderFooter(0, false, 0, 0, 0, '꼬리말 target 끝');
+
+    const all = findAllMatches(doc, 'target', false);
+    assert.equal(all.length, 5);
+
+    const headerMatch = all.find((m) => m.headerFooterContext?.isHeader === true)!;
+    const footerMatch = all.find((m) => m.headerFooterContext?.isHeader === false)!;
+    const footnoteMatch = all.find((m) => Boolean(m.footnoteContext))!;
+    const cellMatch = all.find((m) => Boolean(m.cellContext))!;
+    const bodyMatch = all.find(
+      (m) => !m.headerFooterContext && !m.footnoteContext && !m.cellContext
+    )!;
+
+    assert.ok(headerMatch && footerMatch && footnoteMatch && cellMatch && bodyMatch);
+    // Emoji scalar offset preserved in header & footnote
+    assert.equal(headerMatch.charOffset, 6);
+    assert.equal(footnoteMatch.charOffset, 5);
+
+    for (const m of [headerMatch, footerMatch, footnoteMatch, cellMatch, bodyMatch]) {
+      assert.ok(getMatchHighlightRects(doc, m).length > 0);
+      assert.equal(getMatchPageIndex(doc, m), 0);
+      assert.equal(matchStillMatches(doc, m, 'target', false), true);
+    }
+
+    // Individual Replace One on footnote and header
+    assert.equal(
+      replaceMatchAt(doc, footnoteMatch, 'FN_OK', { query: 'target', caseSensitive: false }),
+      true
+    );
+    assert.equal(matchStillMatches(doc, footnoteMatch, 'target', false), false);
+    assert.equal(
+      replaceMatchAt(doc, footnoteMatch, 'STALE', { query: 'target', caseSensitive: false }),
+      false
+    );
+    assert.ok((readFootnoteInfo(doc, {
+      kind: 'footnote',
+      sectionIndex: 0,
+      parentParaIndex: fn.paraIdx,
+      controlIndex: fn.controlIdx,
+      fnParaIndex: 0,
+      charOffset: 0,
+      pageIndex: 0,
+      footnoteIndex: 0
+    })?.texts ?? [])[0]?.includes('😀 각주 FN_OK 설명'));
+
+    assert.equal(
+      replaceMatchAt(doc, headerMatch, 'HDR_OK', { query: 'target', caseSensitive: false }),
+      true
+    );
+    assert.equal(readHeaderFooterInfo(doc, 0, true, 0)?.text, '😀 머리말 HDR_OK 제목');
+
+    // Atomic Replace All for the remaining 3 matches (body, cell, footer) + Undo
+    const snapId = doc.saveSnapshot();
+    const replaced = replaceAllMatches(doc, 'target', 'ALL_OK', false);
+    assert.equal(replaced, 3);
+    history.commitPreparedSnapshot(doc, snapId, null);
+
+    assert.equal(findAllMatches(doc, 'target', false).length, 0);
+    assert.equal(readHeaderFooterInfo(doc, 0, false, 0)?.text, '꼬리말 ALL_OK 끝');
+    assert.ok(exportToPlainText(doc).includes('ALL_OK'));
+
+    assert.equal(history.undo(doc, null).ok, true);
+    assert.equal(findAllMatches(doc, 'target', false).length, 3);
+    assert.equal(readHeaderFooterInfo(doc, 0, false, 0)?.text, '꼬리말 target 끝');
+  } finally {
+    history.clear(doc);
     safeFreeDocument(doc);
   }
 });

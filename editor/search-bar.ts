@@ -160,8 +160,8 @@ export class SearchBarController {
           replaceMatchAt(activeDoc, match, replacement, { query, caseSensitive })
         );
         if (replaced) {
-          const pageIdx = getMatchPageIndex(doc, match);
-          this.options.viewport.syncDocumentPages(doc, pageIdx);
+          const dirtyFromPage = match.headerFooterContext ? 0 : getMatchPageIndex(doc, match);
+          this.options.viewport.syncDocumentPages(doc, dirtyFromPage);
           this.options.onDocumentMutated();
           this.runSearch(false);
         } else {

@@ -171,6 +171,16 @@ export interface SearchMatch {
     cellIdx: number;
     cellPara: number;
   };
+  footnoteContext?: {
+    parentPara: number;
+    ctrlIdx: number;
+    fnPara: number;
+  };
+  headerFooterContext?: {
+    isHeader: boolean;
+    applyTo: number;
+    hfPara: number;
+  };
 }
 
 export interface ContentLossItem {
