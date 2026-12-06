@@ -71,3 +71,26 @@ export function sanitizeExportFileName(
   const truncated = cleaned.slice(0, 60).trim().replace(/\.+$/g, '').trim();
   return truncated || fallback;
 }
+
+/** Escape plain text for an HTML text node or double-quoted attribute. */
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** Count Unicode scalar values (code points) rather than UTF-16 code units. */
+export function countCodePoints(text: string): number {
+  let count = 0;
+  for (const _ of text) {
+    count += 1;
+  }
+  return count;
+}
+
+/** Select the first line that yields a usable export name. */
+export function exportNameFromText(text: string): string {
+  for (const line of text.split(/[\r\n]+/)) {
+    const name = sanitizeExportFileName(line, '', false);
+    if (name) return name;
+  }
+  return '';
+}

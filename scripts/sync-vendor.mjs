@@ -1,17 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import {
-  copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
-  statSync
+  rmSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertNoForbiddenJs,
+  copyVendorFiles,
   RHWP_VERSION,
   VENDOR_DIR,
   writeGzippedWasmAndManifest
@@ -46,16 +44,11 @@ function main() {
     ];
     execFileSync('tar', extractArgs, { stdio: 'inherit' });
 
-    for (const item of FILES_TO_COPY) {
-      const from = join(stage, item.src);
-      const to = join(VENDOR_DIR, item.dest);
-      if (!existsSync(from)) {
-        throw new Error(`Expected file missing from tarball: ${item.src}`);
-      }
-      copyFileSync(from, to);
-      const sizeMb = (statSync(to).size / (1024 * 1024)).toFixed(2);
-      console.log(`Copied ${item.dest} (${sizeMb} MB)`);
-    }
+    copyVendorFiles(FILES_TO_COPY.map(({ src, dest }) => ({
+      src: join(stage, src),
+      dest,
+      missingMessage: `Expected file missing from tarball: ${src}`
+    })), { sizeUnit: 'MB' });
 
     const wasmBytes = readFileSync(join(stage, wasmTarEntry));
     const { compressed, parts } = writeGzippedWasmAndManifest({ wasmBytes });

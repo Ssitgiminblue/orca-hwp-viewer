@@ -82,7 +82,8 @@ function parseRequiredTables(
   }
 
   const numTables = view.getUint16(4, false);
-  if (bytes.byteLength < 12 + numTables * 16) {
+  const directoryEnd = 12 + numTables * 16;
+  if (bytes.byteLength < directoryEnd) {
     return null;
   }
 
@@ -102,7 +103,7 @@ function parseRequiredTables(
     const offset = view.getUint32(dirOffset + 8, false);
     const length = view.getUint32(dirOffset + 12, false);
 
-    if (offset + length > bytes.byteLength) {
+    if ((length > 0 && offset < directoryEnd) || offset + length > bytes.byteLength) {
       return null;
     }
 

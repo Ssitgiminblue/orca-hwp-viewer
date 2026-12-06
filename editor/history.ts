@@ -75,6 +75,26 @@ export class SnapshotHistory {
     }
   }
 
+  commitPreparedSnapshot(
+    doc: HwpDocument,
+    id: number,
+    caretBefore: CursorPosition | null
+  ): void {
+    this.discardAll(doc, this.redoStack);
+    this.undoStack.push({
+      id,
+      caret: clonePosOrNull(caretBefore),
+      at: Date.now()
+    });
+
+    while (this.undoStack.length > this.maxSnapshots) {
+      const evicted = this.undoStack.shift();
+      if (evicted) {
+        this.safeDiscard(doc, evicted.id);
+      }
+    }
+  }
+
   undo(
     doc: HwpDocument,
     currentCaret: CursorPosition | null

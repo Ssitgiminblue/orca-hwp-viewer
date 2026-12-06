@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing';
-import { buildPdfFromJpegPages } from './pdf-export';
+import { buildPdfFromJpegPages, exportDocumentToPdfBytes } from './pdf-export';
+import type { HwpDocument } from './vendor/rhwp/rhwp.js';
 
 // Minimal syntactically valid JPEG header + EOI payload for unit testing structure/xref offsets
 const SAMPLE_JPEG = new Uint8Array([
@@ -68,4 +69,18 @@ test('builds valid multi-page PDF 1.4 structure with accurate xref byte offsets'
 
 test('throws when given zero pages', () => {
   assert.throws(() => buildPdfFromJpegPages([]), /페이지/);
+});
+
+test('exportDocumentToPdfBytes rejects with AbortError when signal is already aborted', async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const fakeDoc = {
+    pageCount() {
+      throw new Error('should not read pageCount after abort');
+    }
+  } as unknown as HwpDocument;
+  await assert.rejects(
+    () => exportDocumentToPdfBytes(fakeDoc, { signal: ac.signal }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
 });

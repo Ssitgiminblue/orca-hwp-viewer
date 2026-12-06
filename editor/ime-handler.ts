@@ -2,6 +2,7 @@ import type { HwpDocument } from './vendor/rhwp/rhwp.js';
 import { clonePos, type CharFormatInput } from './cursor-utils';
 import { applyCharFormatSpan, deleteTextAt, insertTextAt } from './doc-ops';
 import type { CursorPosition } from './types';
+import { countCodePoints } from './utils';
 
 export interface ImeHost {
   getDocument(): HwpDocument | null;
@@ -16,6 +17,7 @@ export interface ImeHost {
   onCompositionPreview(doc: HwpDocument, caret: CursorPosition): void;
   onCompositionCommit(caret: CursorPosition): void;
   onTextInserted(caret: CursorPosition): void;
+  splitParagraph?(doc: HwpDocument, caret: CursorPosition): CursorPosition | null;
 }
 
 /**
@@ -31,6 +33,7 @@ export class ImeInputHandler {
   private compositionPrevLen = 0;
   private compositionText = '';
   private justEndedComposition = false;
+  private lastCommittedText = '';
 
   constructor(imeEl: HTMLTextAreaElement, host: ImeHost) {
     this.imeEl = imeEl;
@@ -50,6 +53,8 @@ export class ImeInputHandler {
     this.composing = false;
     this.compositionPrevLen = 0;
     this.compositionText = '';
+    this.justEndedComposition = false;
+    this.lastCommittedText = '';
     this.imeEl.value = '';
   }
 
@@ -66,6 +71,8 @@ export class ImeInputHandler {
     if (!doc || !this.host.isEditingEnabled() || !caret) return;
 
     this.composing = true;
+    this.justEndedComposition = false;
+    this.lastCommittedText = '';
     this.host.pushHistory(doc, caret);
     if (this.host.hasSelection()) {
       caret = this.host.deleteSelection(doc);
@@ -88,20 +95,29 @@ export class ImeInputHandler {
     const caret = this.host.getCaret();
     if (!this.composing || !doc || !this.host.isEditingEnabled() || !caret) {
       this.composing = false;
+      this.justEndedComposition = false;
+      this.lastCommittedText = '';
       return;
     }
-    const finalText = event.data ?? this.imeEl.value ?? this.compositionText;
+    const rawValue = this.imeEl.value;
+    const finalText = event.data ?? rawValue ?? this.compositionText;
+    const trailingText =
+      event.data != null && rawValue.length > finalText.length && rawValue.startsWith(finalText)
+        ? rawValue.slice(finalText.length)
+        : '';
+
     if (finalText !== this.compositionText) {
       this.applyCompositionText(finalText);
     }
     const pending = this.host.getPendingCharFormat();
     const activeCaret = this.host.getCaret() ?? caret;
-    if (pending && finalText.length > 0) {
+    const finalLen = countCodePoints(finalText);
+    if (pending && finalLen > 0) {
       applyCharFormatSpan(
         doc,
         activeCaret,
         this.compositionStartOffset,
-        finalText.length,
+        finalLen,
         pending,
         this.host.onDistributionBlocked
       );
@@ -111,10 +127,15 @@ export class ImeInputHandler {
     this.compositionText = '';
     this.imeEl.value = '';
     this.justEndedComposition = true;
+    this.lastCommittedText = finalText;
     queueMicrotask(() => {
       this.justEndedComposition = false;
+      this.lastCommittedText = '';
     });
     this.host.onCompositionCommit(activeCaret);
+    if (trailingText) {
+      this.insertPlainText(trailingText, false);
+    }
   };
 
   private applyCompositionText(text: string): void {
@@ -122,6 +143,7 @@ export class ImeInputHandler {
     const caret = this.host.getCaret();
     if (!doc || !caret) return;
 
+    const textLen = countCodePoints(text);
     if (this.compositionPrevLen > 0) {
       deleteTextAt(
         doc,
@@ -130,68 +152,111 @@ export class ImeInputHandler {
         this.host.onDistributionBlocked
       );
     }
-    if (text.length > 0) {
+    let committedLen = 0;
+    if (textLen > 0) {
       const inserted = insertTextAt(
         doc,
         { ...caret, charOffset: this.compositionStartOffset },
         text,
         this.host.onDistributionBlocked
       );
-      const pending = this.host.getPendingCharFormat();
-      if (inserted && pending) {
-        applyCharFormatSpan(
-          doc,
-          caret,
-          this.compositionStartOffset,
-          text.length,
-          pending,
-          this.host.onDistributionBlocked
-        );
+      if (inserted) {
+        committedLen = textLen;
+        const pending = this.host.getPendingCharFormat();
+        if (pending) {
+          applyCharFormatSpan(
+            doc,
+            caret,
+            this.compositionStartOffset,
+            textLen,
+            pending,
+            this.host.onDistributionBlocked
+          );
+        }
       }
     }
-    this.compositionPrevLen = text.length;
-    this.compositionText = text;
-    caret.charOffset = this.compositionStartOffset + text.length;
+    this.compositionPrevLen = committedLen;
+    this.compositionText = committedLen > 0 ? text : '';
+    caret.charOffset = this.compositionStartOffset + committedLen;
     this.host.setCaretAndAnchor(caret, clonePos(caret));
     this.host.onCompositionPreview(doc, caret);
   }
 
-  private handleInput = (): void => {
-    if (this.composing) return;
-    if (this.justEndedComposition) {
-      this.justEndedComposition = false;
+  private handleInput = (event: Event): void => {
+    const inputEvent = event as InputEvent;
+    if (this.composing || inputEvent.isComposing) return;
+
+    const inputType = inputEvent.inputType ?? '';
+    if (inputType === 'insertFromComposition' || inputType === 'insertCompositionText') {
       this.imeEl.value = '';
-      return;
-    }
-    const text = this.imeEl.value;
-    this.imeEl.value = '';
-    const doc = this.host.getDocument();
-    let caret = this.host.getCaret();
-    if (!text || !doc || !this.host.isEditingEnabled() || !caret) {
+      this.justEndedComposition = false;
+      this.lastCommittedText = '';
       return;
     }
 
-    this.host.pushHistory(doc, caret, 'typing');
-    if (this.host.hasSelection()) {
-      caret = this.host.deleteSelection(doc);
-    }
-    const insertStart = caret.charOffset;
-    const ok = insertTextAt(doc, caret, text, this.host.onDistributionBlocked);
-    if (ok) {
-      caret.charOffset = insertStart + text.length;
-      const pending = this.host.getPendingCharFormat();
-      if (pending) {
-        applyCharFormatSpan(
-          doc,
-          caret,
-          insertStart,
-          text.length,
-          pending,
-          this.host.onDistributionBlocked
-        );
+    const rawValue = this.imeEl.value;
+    this.imeEl.value = '';
+    const text = rawValue || (inputType === 'insertText' ? (inputEvent.data ?? '') : '');
+
+    if (this.justEndedComposition) {
+      this.justEndedComposition = false;
+      const committed = this.lastCommittedText;
+      this.lastCommittedText = '';
+      if (
+        inputType !== 'insertText' &&
+        inputType !== 'insertLineBreak' &&
+        (!text || text === committed)
+      ) {
+        return;
       }
-      this.host.setCaretAndAnchor(caret, clonePos(caret));
-      this.host.onTextInserted(caret);
     }
+
+    const isLineBreak = inputType === 'insertLineBreak' || inputType === 'insertParagraph';
+    this.insertPlainText(text || (isLineBreak ? '\n' : ''), isLineBreak);
   };
+
+  private insertPlainText(rawText: string, forceLineBreak: boolean): void {
+    const doc = this.host.getDocument();
+    const initialCaret = this.host.getCaret();
+    if ((!rawText && !forceLineBreak) || !doc || !this.host.isEditingEnabled() || !initialCaret) {
+      return;
+    }
+
+    this.host.pushHistory(doc, initialCaret, 'typing');
+    let caret: CursorPosition = this.host.hasSelection()
+      ? this.host.deleteSelection(doc)
+      : initialCaret;
+
+    const segments = rawText.split(/\r\n|\r|\n/);
+    const pending = this.host.getPendingCharFormat();
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i];
+      if (segment.length > 0) {
+        const insertStart = caret.charOffset;
+        if (!insertTextAt(doc, caret, segment, this.host.onDistributionBlocked)) {
+          return;
+        }
+        const segLen = countCodePoints(segment);
+        caret.charOffset = insertStart + segLen;
+        if (pending) {
+          applyCharFormatSpan(
+            doc,
+            caret,
+            insertStart,
+            segLen,
+            pending,
+            this.host.onDistributionBlocked
+          );
+        }
+      }
+      if (i < segments.length - 1) {
+        const nextPos: CursorPosition | null = this.host.splitParagraph?.(doc, caret) ?? null;
+        if (!nextPos) break;
+        caret = nextPos;
+      }
+    }
+
+    this.host.setCaretAndAnchor(caret, clonePos(caret));
+    this.host.onTextInserted(caret);
+  }
 }

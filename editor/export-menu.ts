@@ -8,7 +8,21 @@ import {
 } from './exporter';
 import { exportDocumentToPdfBytes } from './pdf-export';
 import type { PageViewport } from './renderer';
-import { byId, sanitizeExportFileName, toExactArrayBuffer } from './utils';
+import { byId, exportNameFromText, sanitizeExportFileName, toExactArrayBuffer } from './utils';
+
+function saveAs(options: Parameters<NonNullable<typeof orca.files>['saveAs']>[0]) {
+  const files = orca.files;
+  if (!files) throw new Error('파일 저장 기능을 사용할 수 없습니다.');
+  return files.saveAs(options);
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error ||
+      (typeof DOMException !== 'undefined' && error instanceof DOMException)) &&
+    error.name === 'AbortError'
+  );
+}
 
 const DEFAULT_EXPORT_BASE = '한글 문서';
 
@@ -49,12 +63,8 @@ export function deriveDocumentBaseName(
           const len = doc.getParagraphLength(0, p);
           if (len <= 0) continue;
           const snippet = doc.getTextRange(0, p, 0, Math.min(len, 120));
-          for (const line of snippet.split(/[\r\n]+/)) {
-            const candidate = sanitizeExportFileName(line, '', false);
-            if (candidate) {
-              return candidate;
-            }
-          }
+          const candidate = exportNameFromText(snippet);
+          if (candidate) return candidate;
         }
       }
     } catch {
@@ -65,12 +75,8 @@ export function deriveDocumentBaseName(
       if (doc.pageCount() > 0) {
         const parsedPageText = parseJsonSafe<unknown>(doc.getPageText(0), '');
         const pageText = typeof parsedPageText === 'string' ? parsedPageText : '';
-        for (const line of pageText.split(/[\r\n]+/)) {
-          const candidate = sanitizeExportFileName(line, '', false);
-          if (candidate) {
-            return candidate;
-          }
-        }
+        const candidate = exportNameFromText(pageText);
+        if (candidate) return candidate;
       }
     } catch {
       // Ignore fallback errors
@@ -97,7 +103,7 @@ export class ExportMenuController {
   private readonly options: ExportMenuOptions;
   private readonly ac = new AbortController();
 
-  private isExportingPdf = false;
+  private activePdfAbort: AbortController | null = null;
   private pendingPdfBuffer: ArrayBuffer | null = null;
   private pendingPdfName = `${DEFAULT_EXPORT_BASE}.pdf`;
 
@@ -112,9 +118,17 @@ export class ExportMenuController {
     this.bannerPdfReadyEl.classList.remove('is-visible');
   }
 
+  cancelActiveExport(): void {
+    if (this.activePdfAbort) {
+      this.activePdfAbort.abort();
+      this.activePdfAbort = null;
+    }
+    this.clearPendingPdf();
+  }
+
   dispose(): void {
     this.ac.abort();
-    this.clearPendingPdf();
+    this.cancelActiveExport();
   }
 
   private bindEvents(): void {
@@ -139,7 +153,7 @@ export class ExportMenuController {
       async () => {
         const ab = this.pendingPdfBuffer;
         if (!ab || !orca.files) return;
-        const res = await orca.files.saveAs({
+        const res = await saveAs({
           suggestedName: this.pendingPdfName,
           mimeType: 'application/pdf',
           data: ab
@@ -162,33 +176,33 @@ export class ExportMenuController {
     if (kind === 'pdf') {
       await this.exportPdf(doc, base);
     } else if (kind === 'md') {
-      await orca.files.saveAs({
+      await saveAs({
         suggestedName: `${base}.md`,
         mimeType: 'text/markdown',
         data: exportToMarkdown(doc)
       });
     } else if (kind === 'txt') {
-      await orca.files.saveAs({
+      await saveAs({
         suggestedName: `${base}.txt`,
         mimeType: 'text/plain',
         data: exportToPlainText(doc)
       });
     } else if (kind === 'html') {
-      await orca.files.saveAs({
+      await saveAs({
         suggestedName: `${base}.html`,
         mimeType: 'text/html',
         data: exportToStandaloneHtml(doc, base)
       });
     } else if (kind === 'svg') {
       const page = this.options.viewport.getCurrentPage();
-      await orca.files.saveAs({
+      await saveAs({
         suggestedName: `${base}-page-${page + 1}.svg`,
         mimeType: 'image/svg+xml',
         data: exportPageSvg(doc, page)
       });
     } else if (kind === 'hwpx') {
       const { bytes } = exportDocumentBytes(doc, 'hwpx');
-      await orca.files.saveAs({
+      await saveAs({
         suggestedName: `${base}.hwpx`,
         mimeType: 'application/hwpx+zip',
         data: toExactArrayBuffer(bytes)
@@ -197,25 +211,33 @@ export class ExportMenuController {
   }
 
   private async exportPdf(doc: HwpDocument, base: string): Promise<void> {
-    if (this.isExportingPdf) return;
+    if (this.activePdfAbort) return;
     this.clearPendingPdf();
-    this.isExportingPdf = true;
+    const exportAc = new AbortController();
+    this.activePdfAbort = exportAc;
+    const isStale = (): boolean =>
+      exportAc.signal.aborted || this.ac.signal.aborted || this.options.getDocument() !== doc;
     const prevStatus = this.options.getStatusText() || '저장됨';
     try {
       const pdfBytes = await exportDocumentToPdfBytes(doc, {
+        signal: exportAc.signal,
         onProgress: (page, total) => {
+          if (isStale()) return;
           this.options.setStatusText(`PDF 생성 중 (${page}/${total})...`);
         }
       });
+      if (isStale()) return;
       const ab = toExactArrayBuffer(pdfBytes);
       try {
-        const res = await orca.files.saveAs({
+        const res = await saveAs({
           suggestedName: `${base}.pdf`,
           mimeType: 'application/pdf',
           data: ab
         });
+        if (isStale()) return;
         this.options.setStatusText(res.status === 'saved' ? 'PDF 저장됨' : prevStatus);
       } catch {
+        if (isStale()) return;
         this.pendingPdfBuffer = ab;
         this.pendingPdfName = `${base}.pdf`;
         const mb = (ab.byteLength / (1024 * 1024)).toFixed(1);
@@ -224,12 +246,17 @@ export class ExportMenuController {
         this.options.setStatusText('PDF 저장 대기 중');
       }
     } catch (error) {
+      if (isStale() || isAbortError(error)) {
+        return;
+      }
       this.options.setStatusText(prevStatus);
       this.options.showError(
         error instanceof Error ? `PDF 생성 실패: ${error.message}` : String(error)
       );
     } finally {
-      this.isExportingPdf = false;
+      if (this.activePdfAbort === exportAc) {
+        this.activePdfAbort = null;
+      }
     }
   }
 }

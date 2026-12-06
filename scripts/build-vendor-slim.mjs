@@ -1,17 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
-  statSync
+  rmSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertNoForbiddenJs,
+  copyVendorFiles,
   RHWP_VERSION,
   VENDOR_DIR,
   writeGzippedWasmAndManifest
@@ -65,19 +64,15 @@ function installSlimPackageFromDir(repoDir) {
 
   assertNoForbiddenJs(join(pkgDir, 'rhwp.js'), 'built rhwp.js');
 
-  for (const [src, dest] of [
-    [join(pkgDir, 'rhwp.js'), join(VENDOR_DIR, 'rhwp.js')],
-    [join(pkgDir, 'rhwp.d.ts'), join(VENDOR_DIR, 'rhwp.d.ts')],
-    [join(repoDir, 'LICENSE'), join(VENDOR_DIR, 'LICENSE')]
-  ]) {
-    if (!existsSync(src)) {
-      throw new Error(`Expected built artifact missing: ${src}`);
-    }
-    copyFileSync(src, dest);
-    console.log(
-      `Copied ${dest.split('/').pop()} (${(statSync(dest).size / (1024 * 1024)).toFixed(2)} MiB)`
-    );
-  }
+  const files = [
+    { src: join(pkgDir, 'rhwp.js'), dest: 'rhwp.js' },
+    { src: join(pkgDir, 'rhwp.d.ts'), dest: 'rhwp.d.ts' },
+    { src: join(repoDir, 'LICENSE'), dest: 'LICENSE' }
+  ];
+  copyVendorFiles(files.map((file) => ({
+    ...file,
+    missingMessage: `Expected built artifact missing: ${file.src}`
+  })), { sizeUnit: 'MiB' });
 
   const rawWasm = readFileSync(wasmPath);
   const { compressed, parts } = writeGzippedWasmAndManifest({

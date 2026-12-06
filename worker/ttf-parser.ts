@@ -23,6 +23,74 @@ function decodeUtf16Be(slice: Buffer): string {
   return swapped.toString('utf16le').replace(/\0/g, '').trim();
 }
 
+/** Resolve localized family names and style from the bounded name-table slice. */
+function parseNameTable(nameBuf: Buffer) {
+  const count = nameBuf.readUInt16BE(2);
+  const stringOffset = nameBuf.readUInt16BE(4);
+
+  let koFamily: string | null = null;
+  let enFamily: string | null = null;
+  let koTypoFamily: string | null = null;
+  let enTypoFamily: string | null = null;
+  let subfamily = 'Regular';
+  const aliases = new Set<string>();
+
+  for (let i = 0; i < count; i++) {
+    const rec = 6 + i * 12;
+    if (rec + 12 > nameBuf.length) {
+      break;
+    }
+    const platformId = nameBuf.readUInt16BE(rec);
+    const encodingId = nameBuf.readUInt16BE(rec + 2);
+    const langId = nameBuf.readUInt16BE(rec + 4);
+    const nameId = nameBuf.readUInt16BE(rec + 6);
+    const strLen = nameBuf.readUInt16BE(rec + 8);
+    const strOff = stringOffset + nameBuf.readUInt16BE(rec + 10);
+
+    if (strLen <= 0 || strOff + strLen > nameBuf.length) {
+      continue;
+    }
+    if (nameId !== 1 && nameId !== 2 && nameId !== 16) {
+      continue;
+    }
+
+    const slice = nameBuf.subarray(strOff, strOff + strLen);
+    let decoded = '';
+    if (platformId === 3 || platformId === 0) {
+      decoded = decodeUtf16Be(slice);
+    } else if (platformId === 1 && encodingId === 0) {
+      decoded = slice.toString('latin1').replace(/\0/g, '').trim();
+    }
+    if (!decoded) {
+      continue;
+    }
+
+    if (nameId === 1) {
+      aliases.add(decoded);
+      if (platformId === 3 && langId === 0x0412) {
+        koFamily = decoded;
+      } else if (
+        (platformId === 3 && langId === 0x0409) ||
+        (!enFamily && platformId === 1 && langId === 0)
+      ) {
+        enFamily = decoded;
+      }
+    } else if (nameId === 16) {
+      aliases.add(decoded);
+      if (platformId === 3 && langId === 0x0412) {
+        koTypoFamily = decoded;
+      } else if (platformId === 3 && langId === 0x0409) {
+        enTypoFamily = decoded;
+      }
+    } else if (nameId === 2 && platformId === 3 && langId === 0x0409) {
+      subfamily = decoded;
+    }
+  }
+
+  const family = koTypoFamily || koFamily || enTypoFamily || enFamily || Array.from(aliases)[0];
+  return family ? { family, aliases: Array.from(aliases), subfamily } : null;
+}
+
 export async function parseFontMetadataFromFile(
   filePath: string
 ): Promise<ParsedFontMetadata | null> {
@@ -83,6 +151,7 @@ export async function parseFontMetadataFromFile(
       const tag = dirBuf.toString('ascii', rec, rec + 4);
       const offset = dirBuf.readUInt32BE(rec + 8);
       const length = dirBuf.readUInt32BE(rec + 12);
+      if (offset + length > stats.size) continue;
       if (tag === 'name') {
         nameOffset = offset;
         nameLength = length;
@@ -96,87 +165,21 @@ export async function parseFontMetadataFromFile(
       return null;
     }
 
-    const nameReadLen = Math.min(nameLength, MAX_NAME_TABLE_READ, stats.size - nameOffset);
-    if (nameReadLen < 6) {
-      return null;
-    }
+    const nameReadLen = Math.min(nameLength, MAX_NAME_TABLE_READ);
     const nameBuf = Buffer.allocUnsafe(nameReadLen);
     const nameRes = await fh.read(nameBuf, 0, nameReadLen, nameOffset);
     if (nameRes.bytesRead < 6) {
       return null;
     }
 
-    const count = nameBuf.readUInt16BE(2);
-    const stringOffset = nameBuf.readUInt16BE(4);
-
-    let koFamily: string | null = null;
-    let enFamily: string | null = null;
-    let koTypoFamily: string | null = null;
-    let enTypoFamily: string | null = null;
-    let subfamily = 'Regular';
-    const aliases = new Set<string>();
-
-    for (let i = 0; i < count; i++) {
-      const rec = 6 + i * 12;
-      if (rec + 12 > nameRes.bytesRead) {
-        break;
-      }
-      const platformId = nameBuf.readUInt16BE(rec);
-      const encodingId = nameBuf.readUInt16BE(rec + 2);
-      const langId = nameBuf.readUInt16BE(rec + 4);
-      const nameId = nameBuf.readUInt16BE(rec + 6);
-      const strLen = nameBuf.readUInt16BE(rec + 8);
-      const strOff = stringOffset + nameBuf.readUInt16BE(rec + 10);
-
-      if (strLen <= 0 || strOff + strLen > nameRes.bytesRead) {
-        continue;
-      }
-      if (nameId !== 1 && nameId !== 2 && nameId !== 16) {
-        continue;
-      }
-
-      const slice = nameBuf.subarray(strOff, strOff + strLen);
-      let decoded = '';
-      if (platformId === 3 || platformId === 0) {
-        decoded = decodeUtf16Be(slice);
-      } else if (platformId === 1 && encodingId === 0) {
-        decoded = slice.toString('latin1').replace(/\0/g, '').trim();
-      }
-      if (!decoded) {
-        continue;
-      }
-
-      if (nameId === 1) {
-        aliases.add(decoded);
-        if (platformId === 3 && langId === 0x0412) {
-          koFamily = decoded;
-        } else if (
-          (platformId === 3 && langId === 0x0409) ||
-          (!enFamily && platformId === 1 && langId === 0)
-        ) {
-          enFamily = decoded;
-        }
-      } else if (nameId === 16) {
-        aliases.add(decoded);
-        if (platformId === 3 && langId === 0x0412) {
-          koTypoFamily = decoded;
-        } else if (platformId === 3 && langId === 0x0409) {
-          enTypoFamily = decoded;
-        }
-      } else if (nameId === 2 && platformId === 3 && langId === 0x0409) {
-        subfamily = decoded;
-      }
-    }
-
-    const family = koTypoFamily || koFamily || enTypoFamily || enFamily || Array.from(aliases)[0];
-    if (!family) {
-      return null;
-    }
+    const names = parseNameTable(nameBuf.subarray(0, nameRes.bytesRead));
+    if (!names) return null;
+    const { family, aliases, subfamily } = names;
 
     let weight = /bold/i.test(subfamily) ? 700 : 400;
     let italic = /italic|oblique/i.test(subfamily);
 
-    if (os2Offset > 0 && os2Length >= 64 && os2Offset + 64 <= stats.size) {
+    if (os2Offset > 0 && os2Length >= 64) {
       const os2Buf = Buffer.allocUnsafe(64);
       const os2Res = await fh.read(os2Buf, 0, 64, os2Offset);
       if (os2Res.bytesRead >= 64) {
@@ -193,7 +196,7 @@ export async function parseFontMetadataFromFile(
 
     return {
       family,
-      aliases: Array.from(aliases),
+      aliases,
       weight,
       italic,
       sizeBytes: stats.size

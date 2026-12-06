@@ -1,5 +1,9 @@
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { assert, mockHost, mountWorker, test } from 'orca/testing';
+import type { OrcaWorkerApi } from 'orca/worker';
 import type { FontCatalogResponse, FontChunkResponse } from '../shared/protocol';
 import { getSearchRoots } from './font-scanner';
 import * as workerModule from './index';
@@ -46,6 +50,9 @@ test('worker serves installed Hancom font catalog and binary chunks with validat
   try {
     const catalog = (await worker.request('fonts.catalog', {})) as FontCatalogResponse;
     assert.ok(Array.isArray(catalog.families));
+    assert.equal(typeof catalog.scannedDirCount, 'number');
+    assert.ok(catalog.scannedDirCount >= 0);
+    assert.equal('scannedDirs' in (catalog as unknown as Record<string, unknown>), false);
 
     if (existsSync(HANCOM_BATANG_PATH)) {
       assert.ok(catalog.families.length > 0);
@@ -94,6 +101,7 @@ test('getSearchRoots resolves macOS, Windows, and Linux font directories in expe
     { dir: '/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/All', source: 'hancom' },
     { dir: '/home/sample/Library/Fonts', source: 'user' },
     { dir: '/Library/Fonts', source: 'system' },
+    { dir: '/System/Library/Fonts/Supplemental', source: 'system' },
     { dir: '/opt/extra-fonts', source: 'custom' },
     { dir: '/home/sample/MyFonts', source: 'custom' }
   ]);
@@ -142,4 +150,120 @@ test('getSearchRoots resolves macOS, Windows, and Linux font directories in expe
     { dir: '/usr/local/share/fonts', source: 'system' },
     { dir: '/usr/share/fonts', source: 'system' }
   ]);
+});
+
+test('rejects a truncated name table even when its family record fits', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'font-metadata-'));
+  const path = join(dir, 'synthetic.ttf');
+  try {
+    const nameOffset = 28;
+    const nameSize = 19;
+    const bytes = Buffer.alloc(nameOffset + nameSize);
+    bytes.writeUInt32BE(0x00010000, 0);
+    bytes.writeUInt16BE(1, 4);
+    bytes.write('name', 12);
+    bytes.writeUInt32BE(nameOffset, 20);
+    bytes.writeUInt32BE(nameSize, 24);
+    bytes.writeUInt16BE(1, nameOffset + 2); // One Macintosh family record.
+    bytes.writeUInt16BE(18, nameOffset + 4);
+    bytes.writeUInt16BE(1, nameOffset + 6);
+    bytes.writeUInt16BE(1, nameOffset + 12);
+    bytes.writeUInt16BE(1, nameOffset + 14);
+    bytes.write('A', nameOffset + 18);
+    await writeFile(path, bytes);
+    assert.equal((await parseFontMetadataFromFile(path))?.family, 'A');
+
+    bytes.writeUInt32BE(nameSize + 1, 24);
+    await writeFile(path, bytes);
+    assert.equal(await parseFontMetadataFromFile(path), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function buildMinimalTtf(familyName: string): Buffer {
+  const nameBytes = Buffer.from(familyName, 'ascii');
+  const nameOffset = 28;
+  const nameSize = 18 + nameBytes.length;
+  const bytes = Buffer.alloc(nameOffset + nameSize);
+  bytes.writeUInt32BE(0x00010000, 0);
+  bytes.writeUInt16BE(1, 4);
+  bytes.write('name', 12);
+  bytes.writeUInt32BE(nameOffset, 20);
+  bytes.writeUInt32BE(nameSize, 24);
+  bytes.writeUInt16BE(1, nameOffset + 2); // One Macintosh family record.
+  bytes.writeUInt16BE(18, nameOffset + 4);
+  bytes.writeUInt16BE(1, nameOffset + 6);
+  bytes.writeUInt16BE(1, nameOffset + 12);
+  bytes.writeUInt16BE(nameBytes.length, nameOffset + 14);
+  nameBytes.copy(bytes, nameOffset + 18);
+  return bytes;
+}
+
+test('extraFontDirs change during in-flight scan discards stale result instead of caching it', async () => {
+  const dirA = await mkdtemp(join(tmpdir(), 'font-scan-a-'));
+  const dirB = await mkdtemp(join(tmpdir(), 'font-scan-b-'));
+  try {
+    await writeFile(join(dirA, 'alpha.ttf'), buildMinimalTtf('SyntheticRevAlpha'));
+    await writeFile(join(dirB, 'beta.ttf'), buildMinimalTtf('SyntheticRevBeta'));
+
+    let currentExtraDirs = dirA;
+    let settingsGetCount = 0;
+    let onChangeListener: ((event: { key: string }) => void) | null = null;
+    const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+
+    const fakeOrca = {
+      log: () => {},
+      settings: {
+        async get(key: string) {
+          if (key !== 'extraFontDirs') return undefined;
+          settingsGetCount += 1;
+          const value = currentExtraDirs;
+          if (settingsGetCount === 1) {
+            // Flip extraFontDirs immediately after first read so the first scan is superseded mid-flight.
+            queueMicrotask(() => {
+              currentExtraDirs = dirB;
+              onChangeListener?.({ key: 'extraFontDirs' });
+            });
+          }
+          return value;
+        },
+        onDidChange(listener: (event: { key: string }) => void) {
+          onChangeListener = listener;
+          return { dispose() {} };
+        }
+      },
+      panels: {
+        handle(name: string, fn: (input: unknown) => Promise<unknown>) {
+          handlers.set(name, fn);
+        }
+      }
+    } as unknown as OrcaWorkerApi;
+
+    workerModule.default(fakeOrca);
+    const handleCatalog = handlers.get('fonts.catalog');
+    assert.ok(handleCatalog !== undefined);
+
+    const firstCatalog = (await handleCatalog({})) as FontCatalogResponse;
+    assert.equal(settingsGetCount, 2);
+    assert.ok(firstCatalog.families.some((f) => f.name === 'SyntheticRevBeta'));
+    assert.equal(
+      firstCatalog.families.some((f) => f.name === 'SyntheticRevAlpha'),
+      false
+    );
+    assert.equal(typeof firstCatalog.scannedDirCount, 'number');
+    assert.equal('scannedDirs' in (firstCatalog as unknown as Record<string, unknown>), false);
+
+    // Subsequent catalog call must return the cached post-change scan without rescanning.
+    const secondCatalog = (await handleCatalog({})) as FontCatalogResponse;
+    assert.equal(settingsGetCount, 2);
+    assert.ok(secondCatalog.families.some((f) => f.name === 'SyntheticRevBeta'));
+    assert.equal(
+      secondCatalog.families.some((f) => f.name === 'SyntheticRevAlpha'),
+      false
+    );
+  } finally {
+    await rm(dirA, { recursive: true, force: true });
+    await rm(dirB, { recursive: true, force: true });
+  }
 });

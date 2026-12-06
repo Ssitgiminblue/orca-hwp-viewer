@@ -1,20 +1,39 @@
 import { assert, test } from 'orca/testing';
+import { moveCaretByKey, selectCurrentContainer } from './caret-navigation';
+import { applyParagraphFormat } from './doc-mutate';
 import {
   applyCharFormatToSelection,
+  deleteSelectionRange,
+  deleteTextAt,
+  getCursorRect,
+  getParaLen,
+  getSelectionRects,
+  hitTestToCursor,
+  insertTextAt,
+  mergePrevParagraph,
+  pasteContentAt,
   readCharPropsAt,
-  readSelectionCharProps
+  readFootnoteInfo,
+  readHeaderFooterInfo,
+  readParaPropsAt,
+  readSelectedPlainText,
+  readSelectionCharProps,
+  splitParagraphAt
 } from './doc-ops';
 import {
   exportDocumentBytes,
   initRhwpEngine,
   openHwpBytes,
-  safeFreeDocument
+  safeFreeDocument,
+  syncCanvasMetrics
 } from './engine';
 import { deriveDocumentBaseName } from './export-menu';
-import { exportToMarkdown, exportToPlainText } from './exporter';
+import { exportPageSvg, exportToMarkdown, exportToPlainText, exportToStandaloneHtml } from './exporter';
 import { SnapshotHistory } from './history';
-import { findAllMatches, replaceAllMatches } from './search';
-import type { BodyCursor, CellCursor } from './types';
+import { resolvePageLink } from './page-links';
+import { findAllMatches, replaceAllMatches, replaceMatchAt } from './search';
+import { countCodePoints, toExactArrayBuffer } from './utils';
+import type { BodyCursor, CellCursor, FootnoteCursor, HeaderFooterCursor, SelectionRect } from './types';
 
 async function loadWasmBytes(): Promise<Uint8Array> {
   const fs = await import('node:fs');
@@ -45,9 +64,28 @@ async function loadWasmBytes(): Promise<Uint8Array> {
   return combined;
 }
 
+let rhwpReady: Promise<void> | undefined;
+
+function ensureRhwpReady(): Promise<void> {
+  return rhwpReady ??= loadWasmBytes().then((bytes) => initRhwpEngine(toExactArrayBuffer(bytes)));
+}
+
+test('exports the MIME type of a body image to Markdown', async () => {
+  await ensureRhwpReady();
+  const { doc } = openHwpBytes(new Uint8Array(0), 'hwpx');
+  try {
+    const png = Uint8Array.from(atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4WQAAAAASUVORK5CYII='
+    ), (c) => c.charCodeAt(0));
+    doc.insertPicture(0, 0, 0, '[]', png, 100, 100, 1, 1, 'png', '');
+    assert.ok(exportToMarkdown(doc).includes('![이미지](embedded:image/png)'));
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
 test('round-trips blank hwpx editing, table creation, undo/redo, search, and markdown export', async () => {
-  const wasmBytes = await loadWasmBytes();
-  await initRhwpEngine(wasmBytes);
+  await ensureRhwpReady();
 
   const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
   const doc = opened.doc;
@@ -149,8 +187,7 @@ test('opens sample .hwpx/.hwp documents from HWP_TEST_SAMPLES when provided', as
   }
 
   const fs = await import('node:fs');
-  const wasmBytes = await loadWasmBytes();
-  await initRhwpEngine(wasmBytes);
+  await ensureRhwpReady();
 
   for (const filePath of rawList) {
     if (!fs.existsSync(filePath)) {
@@ -172,8 +209,7 @@ test('opens sample .hwpx/.hwp documents from HWP_TEST_SAMPLES when provided', as
 
 test('prevents body text from overlapping footnote area on multi-page footnote documents', async () => {
   const fs = await import('node:fs');
-  const wasmBytes = await loadWasmBytes();
-  await initRhwpEngine(wasmBytes);
+  await ensureRhwpReady();
 
   const inspectFootnotes = (
     doc: ReturnType<typeof openHwpBytes>['doc']
@@ -204,7 +240,7 @@ test('prevents body text from overlapping footnote area on multi-page footnote d
   try {
     const doc = blank.doc;
     for (let i = 0; i < 48; i++) {
-      if (i > 0) doc.insertParagraph(0, i, 0);
+      if (i > 0) doc.insertParagraph(0, i);
       doc.insertText(0, i, 0, '한글 각주 본문 레이아웃 검증 문단입니다. '.repeat(3));
     }
     const fn1 = JSON.parse(doc.insertFootnote(0, 5, 4)) as { ok?: boolean; controlIdx?: number };
@@ -244,8 +280,7 @@ test('prevents body text from overlapping footnote area on multi-page footnote d
 });
 
 test('toggles char formatting ON/OFF across selection, mixed runs, multi-para, cell, and boundary carets', async () => {
-  const wasmBytes = await loadWasmBytes();
-  await initRhwpEngine(wasmBytes);
+  await ensureRhwpReady();
 
   const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
   const doc = opened.doc;
@@ -291,7 +326,7 @@ test('toggles char formatting ON/OFF across selection, mixed runs, multi-para, c
     assert.equal(readCharPropsAt(doc, end3, { bold: false }).bold, false);
 
     // 4. Multi-paragraph selection starting at end of paragraph 0
-    doc.insertParagraph(0, 1, 0);
+    doc.insertParagraph(0, 1);
     doc.insertText(0, 1, 0, '둘째줄텍스트');
     const len0 = doc.getParagraphLength(0, 0);
     const p0End: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: len0 };
@@ -339,8 +374,7 @@ test('toggles char formatting ON/OFF across selection, mixed runs, multi-para, c
 });
 
 test('deriveDocumentBaseName prefers host fileName, then doc heading/text, then fallback', async () => {
-  const wasmBytes = await loadWasmBytes();
-  await initRhwpEngine(wasmBytes);
+  await ensureRhwpReady();
 
   const empty = openHwpBytes(new Uint8Array(0), 'hwpx');
   try {
@@ -356,5 +390,467 @@ test('deriveDocumentBaseName prefers host fileName, then doc heading/text, then 
     );
   } finally {
     safeFreeDocument(empty.doc);
+  }
+});
+
+test('syncs Canvas2D supplemental metrics and native OTF font faces into rhwp without errors', async () => {
+  const fs = await import('node:fs');
+  await ensureRhwpReady();
+
+  // 1. Plain default document with embedded metric font (0 canvas metric requests)
+  const plain = openHwpBytes(new Uint8Array(0), 'hwpx');
+  try {
+    plain.doc.insertText(0, 0, 0, '기본 함초롬바탕 문단');
+    assert.equal(syncCanvasMetrics(plain.doc, 1, 1), true);
+  } finally {
+    safeFreeDocument(plain.doc);
+  }
+
+  // 2. Document with a synthetic unembedded font
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  try {
+    const text = '가나다라 ABC 12345';
+    doc.insertText(0, 0, 0, text);
+    const fontId = doc.findOrCreateFontId('SyntheticUnembeddedFont');
+    assert.ok(fontId >= 0);
+    doc.applyCharFormat(0, 0, 0, text.length, JSON.stringify({ fontId }));
+
+    assert.equal(doc.canvasMetricsActive(), false);
+    const traceBefore = JSON.parse(doc.getFontDecisionTrace(0, '{}')) as {
+      records?: Array<{ layoutMetric?: { widthSource?: string } }>;
+    };
+    const sourcesBefore = new Set(
+      (traceBefore.records ?? []).map((r) => r.layoutMetric?.widthSource).filter(Boolean)
+    );
+    assert.ok(
+      sourcesBefore.has('heuristicFullwidth') || sourcesBefore.has('heuristicHalfwidth')
+    );
+
+    const fakeMeasure = (_font: string, cluster: string): number =>
+      (cluster.codePointAt(0) ?? 0) > 0x2000 ? 14 : 7.5;
+
+    assert.equal(syncCanvasMetrics(doc, 1, 1, fakeMeasure), true);
+    assert.equal(doc.canvasMetricsActive(), true);
+
+    // Font generation bump after async font load
+    assert.equal(syncCanvasMetrics(doc, 1, 2, fakeMeasure), true);
+    assert.equal(doc.canvasMetricsActive(), true);
+
+    // Native OTF face registration when a matching system Korean TTF without embedded rhwp metrics exists
+    const appleMyungjoPath = '/System/Library/Fonts/Supplemental/AppleMyungjo.ttf';
+    if (fs.existsSync(appleMyungjoPath)) {
+      const otfOpened = openHwpBytes(new Uint8Array(0), 'hwpx');
+      try {
+        const otfDoc = otfOpened.doc;
+        otfDoc.insertText(0, 0, 0, text);
+        const amFontId = otfDoc.findOrCreateFontId('AppleMyungjo');
+        assert.ok(amFontId >= 0);
+        otfDoc.applyCharFormat(0, 0, 0, text.length, JSON.stringify({ fontId: amFontId }));
+
+        const fontBytes = new Uint8Array(fs.readFileSync(appleMyungjoPath));
+        const changed = otfDoc.prepareNativeOtfFontFaces(() => ({
+          bytes: fontBytes,
+          faceIndex: 0
+        }));
+        assert.equal(changed, true);
+
+        const traceAfter = JSON.parse(otfDoc.getFontDecisionTrace(0, '{}')) as {
+          records?: Array<{ layoutMetric?: { widthSource?: string } }>;
+        };
+        const sourcesAfter = new Set(
+          (traceAfter.records ?? []).map((r) => r.layoutMetric?.widthSource).filter(Boolean)
+        );
+        assert.ok(sourcesAfter.has('nativeTrueType'));
+        assert.ok(otfDoc.pageCount() >= 1);
+        assert.ok(otfDoc.renderPageSvg(0).includes('<svg'));
+      } finally {
+        safeFreeDocument(otfOpened.doc);
+      }
+    }
+
+    assert.ok(doc.pageCount() >= 1);
+    assert.ok(exportPageSvg(doc, 0).includes('<svg'));
+    assert.equal(doc.canvasMetricsActive(), true);
+    assert.ok(exportToStandaloneHtml(doc, '테스트').includes('<svg'));
+    assert.equal(doc.canvasMetricsActive(), true);
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('handles Unicode scalar offsets in search, replace, paste, and insertion after emoji', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  try {
+    doc.insertText(0, 0, 0, 'A😀BC');
+
+    // Exact case-sensitive match after astral emoji
+    const exactMatches = findAllMatches(doc, 'B', true);
+    assert.equal(exactMatches.length, 1);
+    assert.equal(exactMatches[0].charOffset, 2);
+    assert.equal(exactMatches[0].length, 1);
+    assert.equal(replaceMatchAt(doc, exactMatches[0], 'X', { query: 'B', caseSensitive: true }), true);
+    assert.equal(doc.getTextRange(0, 0, 0, doc.getParagraphLength(0, 0)), 'A😀XC');
+
+    // Case-insensitive match after emoji
+    const ciMatches = findAllMatches(doc, 'x', false);
+    assert.equal(ciMatches.length, 1);
+    assert.equal(ciMatches[0].charOffset, 2);
+    assert.equal(ciMatches[0].length, 1);
+    assert.equal(replaceMatchAt(doc, ciMatches[0], 'Y', { query: 'x', caseSensitive: false }), true);
+    assert.equal(doc.getTextRange(0, 0, 0, doc.getParagraphLength(0, 0)), 'A😀YC');
+
+    // Middle-of-paragraph insertion after emoji using scalar counts via pasteContentAt
+    const startCaret: BodyCursor = { kind: 'body', sectionIndex: 0, paragraphIndex: 0, charOffset: 1 };
+    const pasted = pasteContentAt(doc, startCaret, '', '🚀Z', () => {});
+    assert.equal(pasted.charOffset, 1 + countCodePoints('🚀Z'));
+    doc.insertText(0, 0, pasted.charOffset, '!');
+    assert.equal(doc.getTextRange(0, 0, 0, doc.getParagraphLength(0, 0)), 'A🚀Z!😀YC');
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('replaces more than 1,000 matches, guards stale replaceMatchAt, and undoes via commitPreparedSnapshot', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  const history = new SnapshotHistory();
+  history.syncCapacity(doc);
+  try {
+    // 1. Stale match verification refuses to corrupt modified text
+    doc.insertText(0, 0, 0, 'alpha beta gamma');
+    const betaMatches = findAllMatches(doc, 'beta', true);
+    assert.equal(betaMatches.length, 1);
+    doc.deleteText(0, 0, 6, 4);
+    doc.insertText(0, 0, 6, 'XXXX');
+    assert.equal(
+      replaceMatchAt(doc, betaMatches[0], 'Z', { query: 'beta', caseSensitive: true }),
+      false
+    );
+    assert.equal(doc.getTextRange(0, 0, 0, doc.getParagraphLength(0, 0)), 'alpha XXXX gamma');
+
+    // 2. Replace All > 1,000 occurrences across paragraphs inside one prepared undo snapshot
+    doc.deleteText(0, 0, 0, doc.getParagraphLength(0, 0));
+    const paraCount = 25;
+    const perPara = 40;
+    const extraInLast = 5;
+    const totalOccurrences = paraCount * perPara + extraInLast;
+    for (let p = 0; p < paraCount; p++) {
+      if (p > 0) doc.insertParagraph(0, p);
+      const reps = p === paraCount - 1 ? perPara + extraInLast : perPara;
+      doc.insertText(0, p, 0, 'ab '.repeat(reps));
+    }
+    const originalLastText = doc.getTextRange(0, paraCount - 1, 0, doc.getParagraphLength(0, paraCount - 1));
+
+    const snapId = doc.saveSnapshot();
+    const replacedCount = replaceAllMatches(doc, 'ab', 'cd', true);
+    assert.equal(replacedCount, totalOccurrences);
+    history.commitPreparedSnapshot(doc, snapId, {
+      kind: 'body',
+      sectionIndex: 0,
+      paragraphIndex: 0,
+      charOffset: 0
+    });
+
+    assert.equal(findAllMatches(doc, 'ab', true, Number.POSITIVE_INFINITY).length, 0);
+    assert.equal(findAllMatches(doc, 'cd', true, Number.POSITIVE_INFINITY).length, totalOccurrences);
+
+    // 3. Single undo restores all 1,005 replacements atomically
+    const undoRes = history.undo(doc, null);
+    assert.equal(undoRes.ok, true);
+    assert.equal(findAllMatches(doc, 'ab', true, Number.POSITIVE_INFINITY).length, totalOccurrences);
+    assert.equal(
+      doc.getTextRange(0, paraCount - 1, 0, doc.getParagraphLength(0, paraCount - 1)),
+      originalLastText
+    );
+  } finally {
+    history.clear(doc);
+    safeFreeDocument(doc);
+  }
+});
+
+test('resolvePageLink returns URL inside real WASM hyperlink span and null outside', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  try {
+    doc.insertText(0, 0, 0, '앞텍스트 링크 뒤텍스트');
+    const fieldId = doc.insertHyperlinkEx(
+      JSON.stringify({
+        target: { section: 0, para: 0, cellPath: [] },
+        start: 5,
+        end: 7,
+        uri: 'https://example.org/demo'
+      })
+    );
+    assert.ok(fieldId > 0);
+
+    const rectFor = (offset: number): SelectionRect => {
+      const rects = JSON.parse(doc.getSelectionRects(0, 0, offset, 0, offset + 1)) as SelectionRect[];
+      assert.ok(rects.length > 0);
+      return rects[0];
+    };
+
+    const beforeRect = rectFor(0);
+    const insideRect = rectFor(5);
+    const endRect = rectFor(7);
+
+    assert.equal(
+      resolvePageLink(doc, {
+        pageIndex: beforeRect.pageIndex,
+        x: beforeRect.x + 1,
+        y: beforeRect.y + beforeRect.height / 2
+      }),
+      null
+    );
+    assert.equal(
+      resolvePageLink(doc, {
+        pageIndex: insideRect.pageIndex,
+        x: insideRect.x + 1,
+        y: insideRect.y + insideRect.height / 2
+      }),
+      'https://example.org/demo'
+    );
+    assert.equal(
+      resolvePageLink(doc, {
+        pageIndex: endRect.pageIndex,
+        x: endRect.x + 1,
+        y: endRect.y + endRect.height / 2
+      }),
+      null
+    );
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('edits, navigates, selects, and round-trips footnote content via WASM APIs', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  const noopBlocked = () => {};
+  try {
+    doc.insertText(0, 0, 0, '가나다라마바사');
+    const fn1 = JSON.parse(doc.insertFootnote(0, 0, 2)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+      footnoteNumber: number;
+    };
+    assert.equal(fn1.ok, true);
+    doc.insertTextInFootnote(0, fn1.paraIdx, fn1.controlIdx, 0, 0, '첫째 각주');
+
+    const fn2 = JSON.parse(doc.insertFootnote(0, 0, 5)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+      footnoteNumber: number;
+    };
+    assert.equal(fn2.ok, true);
+    doc.insertTextInFootnote(0, fn2.paraIdx, fn2.controlIdx, 0, 0, '둘째 각주');
+
+    // Hit-testing body stays 'body', hit-testing footnote area returns 'footnote'
+    const bodyRect = JSON.parse(doc.getCursorRect(0, 0, 1)) as SelectionRect;
+    const bodyHit = hitTestToCursor(doc, 0, bodyRect.x + 2, bodyRect.y + 4);
+    assert.equal(bodyHit?.kind, 'body');
+
+    const fn1Sel = JSON.parse(doc.getSelectionRectsInFootnote(0, 0, 0, 0, 0, 4)) as SelectionRect[];
+    assert.ok(fn1Sel.length > 0);
+    const hit1 = hitTestToCursor(doc, 0, fn1Sel[0].x + 10, fn1Sel[0].y + 4);
+    assert.equal(hit1?.kind, 'footnote');
+    const c1 = hit1 as FootnoteCursor;
+    assert.equal(c1.controlIndex, fn1.controlIdx);
+    assert.equal(c1.footnoteNumber, 1);
+
+    const fn2Sel = JSON.parse(doc.getSelectionRectsInFootnote(0, 1, 0, 0, 0, 4)) as SelectionRect[];
+    assert.ok(fn2Sel.length > 0);
+    const hit2 = hitTestToCursor(doc, 0, fn2Sel[0].x + 10, fn2Sel[0].y + 4);
+    assert.equal(hit2?.kind, 'footnote');
+    assert.equal((hit2 as FootnoteCursor).controlIndex, fn2.controlIdx);
+    assert.equal((hit2 as FootnoteCursor).footnoteNumber, 2);
+
+    // Cursor & selection rects are non-zero height and well-formed
+    const caretRect = getCursorRect(doc, { ...c1, charOffset: 2 });
+    assert.ok(caretRect && caretRect.height > 0);
+    assert.ok(getSelectionRects(doc, { ...c1, charOffset: 0 }, { ...c1, charOffset: 3 }).length > 0);
+
+    // Insert, read selection, delete, split, paste, merge
+    assert.equal(insertTextAt(doc, { ...c1, charOffset: 2 }, ' 수정', noopBlocked), true);
+    assert.ok(readFootnoteInfo(doc, c1)?.texts?.[0]?.includes('첫째 수정 각주'));
+
+    const allSel = selectCurrentContainer(doc, c1);
+    assert.ok(readSelectedPlainText(doc, allSel.anchor, allSel.caret).includes('첫째 수정 각주'));
+
+    assert.equal(deleteTextAt(doc, { ...c1, charOffset: 2 }, 3, noopBlocked), true);
+    assert.ok(!readFootnoteInfo(doc, c1)?.texts?.[0]?.includes('수정'));
+
+    const splitPos = splitParagraphAt(doc, { ...c1, charOffset: 2 }, noopBlocked);
+    assert.ok(splitPos && splitPos.kind === 'footnote' && splitPos.fnParaIndex === 1);
+    const pastedPos = pasteContentAt(doc, splitPos!, '', '둘째문단\n셋째문단', noopBlocked);
+    assert.equal(pastedPos.kind, 'footnote');
+    assert.equal((pastedPos as FootnoteCursor).fnParaIndex, 2);
+    assert.equal((readFootnoteInfo(doc, c1)?.paraCount ?? 0), 3);
+
+    // Arrow navigation across footnote paragraphs
+    const homePos = moveCaretByKey(doc, pastedPos, 'Home') as FootnoteCursor;
+    assert.equal(homePos.charOffset, 0);
+    const prevEnd = moveCaretByKey(doc, homePos, 'ArrowLeft') as FootnoteCursor;
+    assert.equal(prevEnd.fnParaIndex, 1);
+    const endPos = moveCaretByKey(doc, prevEnd, 'End') as FootnoteCursor;
+    assert.equal(endPos.charOffset, getParaLen(doc, prevEnd));
+
+    // Delete multi-paragraph range inside footnote
+    const deletedCaret = deleteSelectionRange(
+      doc,
+      { ...c1, fnParaIndex: 1, charOffset: 2 },
+      { ...c1, fnParaIndex: 2, charOffset: 2 },
+      noopBlocked
+    ) as FootnoteCursor;
+    assert.equal(deletedCaret.fnParaIndex, 1);
+    assert.equal((readFootnoteInfo(doc, c1)?.paraCount ?? 0), 2);
+
+    // Paragraph alignment update inside footnote
+    applyParagraphFormat(doc, c1, { alignment: 'center' });
+    assert.equal(readParaPropsAt(doc, c1).alignment, 'center');
+
+    // Merge second paragraph back into first
+    const mergedPos = mergePrevParagraph(doc, { ...c1, fnParaIndex: 1, charOffset: 0 }, noopBlocked);
+    assert.ok(mergedPos && mergedPos.kind === 'footnote' && mergedPos.fnParaIndex === 0);
+
+    // Round-trip save & reopen preserves edited footnote text
+    const { bytes } = exportDocumentBytes(doc, 'hwpx');
+    const reopened = openHwpBytes(bytes, 'hwpx');
+    try {
+      const reopenedInfo = JSON.parse(reopened.doc.getFootnoteInfo(0, fn1.paraIdx, fn1.controlIdx)) as {
+        texts?: string[];
+      };
+      assert.ok((reopenedInfo.texts ?? []).join('\n').includes('첫째'));
+    } finally {
+      safeFreeDocument(reopened.doc);
+    }
+  } finally {
+    safeFreeDocument(doc);
+  }
+});
+
+test('edits, formats, navigates, and round-trips header and footer content via WASM APIs', async () => {
+  await ensureRhwpReady();
+
+  const opened = openHwpBytes(new Uint8Array(0), 'hwpx');
+  const doc = opened.doc;
+  const noopBlocked = () => {};
+  try {
+    doc.insertText(0, 0, 0, '본문 문단입니다.');
+
+    // Empty top/bottom margins do NOT hijack single-click before a header/footer exists
+    const emptyTopHit = hitTestToCursor(doc, 0, 120, 76);
+    assert.notEqual(emptyTopHit?.kind, 'headerFooter');
+
+    // Create header, footer, and footnote on the same page
+    const createdHeader = JSON.parse(doc.createHeaderFooter(0, true, 0)) as { ok: boolean };
+    assert.equal(createdHeader.ok, true);
+    doc.insertTextInHeaderFooter(0, true, 0, 0, 0, '머리말 제목');
+
+    const createdFooter = JSON.parse(doc.createHeaderFooter(0, false, 0)) as { ok: boolean };
+    assert.equal(createdFooter.ok, true);
+    doc.insertTextInHeaderFooter(0, false, 0, 0, 0, '꼬리말 안내');
+
+    const fn = JSON.parse(doc.insertFootnote(0, 0, 2)) as {
+      ok: boolean;
+      paraIdx: number;
+      controlIdx: number;
+    };
+    assert.equal(fn.ok, true);
+    doc.insertTextInFootnote(0, fn.paraIdx, fn.controlIdx, 0, 0, '각주 텍스트');
+
+    // Verify hitTestToCursor cleanly distinguishes header, footer, footnote, and body
+    const hRect = JSON.parse(doc.getCursorRectInHeaderFooter(0, true, 0, 0, 2, 0)) as SelectionRect;
+    const fRect = JSON.parse(doc.getCursorRectInHeaderFooter(0, false, 0, 0, 2, 0)) as SelectionRect;
+    const fnSel = JSON.parse(doc.getSelectionRectsInFootnote(0, 0, 0, 0, 0, 3)) as SelectionRect[];
+    const bodyRect = JSON.parse(doc.getCursorRect(0, 0, 1)) as SelectionRect;
+
+    const headerHit = hitTestToCursor(doc, 0, hRect.x + 2, hRect.y + 4) as HeaderFooterCursor | null;
+    assert.equal(headerHit?.kind, 'headerFooter');
+    assert.equal(headerHit?.isHeader, true);
+
+    const footerHit = hitTestToCursor(doc, 0, fRect.x + 2, fRect.y + 4) as HeaderFooterCursor | null;
+    assert.equal(footerHit?.kind, 'headerFooter');
+    assert.equal(footerHit?.isHeader, false);
+
+    assert.equal(hitTestToCursor(doc, 0, fnSel[0].x + 10, fnSel[0].y + 4)?.kind, 'footnote');
+    assert.equal(hitTestToCursor(doc, 0, bodyRect.x + 2, bodyRect.y + 4)?.kind, 'body');
+
+    const hc = headerHit!;
+    const caretRect = getCursorRect(doc, { ...hc, charOffset: 2 });
+    assert.ok(caretRect && caretRect.height > 0);
+    assert.ok(getSelectionRects(doc, { ...hc, charOffset: 0 }, { ...hc, charOffset: 3 }).length > 0);
+
+    // Insert, delete, split, multiline paste, copy, multi-para range delete, merge
+    assert.equal(insertTextAt(doc, { ...hc, charOffset: 3 }, ' 수정', noopBlocked), true);
+    assert.equal(readHeaderFooterInfo(doc, 0, true, 0)?.text, '머리말 수정 제목');
+
+    const allHeader = selectCurrentContainer(doc, hc);
+    assert.equal(readSelectedPlainText(doc, allHeader.anchor, allHeader.caret), '머리말 수정 제목');
+    assert.equal(deleteTextAt(doc, { ...hc, charOffset: 3 }, 3, noopBlocked), true);
+
+    const splitPos = splitParagraphAt(doc, { ...hc, charOffset: 3 }, noopBlocked) as HeaderFooterCursor | null;
+    assert.ok(splitPos && splitPos.kind === 'headerFooter' && splitPos.hfParaIndex === 1);
+    const pastedPos = pasteContentAt(doc, splitPos!, '', '둘째줄\n셋째줄', noopBlocked) as HeaderFooterCursor;
+    assert.equal(pastedPos.hfParaIndex, 2);
+    assert.equal(readHeaderFooterInfo(doc, 0, true, 0)?.paraCount, 3);
+
+    const homePos = moveCaretByKey(doc, pastedPos, 'Home') as HeaderFooterCursor;
+    assert.equal(homePos.charOffset, 0);
+    const endPrev = moveCaretByKey(doc, moveCaretByKey(doc, homePos, 'ArrowLeft'), 'End') as HeaderFooterCursor;
+    assert.equal(endPrev.hfParaIndex, 1);
+    assert.equal(endPrev.charOffset, getParaLen(doc, endPrev));
+
+    const deletedRange = deleteSelectionRange(
+      doc,
+      { ...hc, hfParaIndex: 1, charOffset: 1 },
+      { ...hc, hfParaIndex: 2, charOffset: 2 },
+      noopBlocked
+    ) as HeaderFooterCursor;
+    assert.equal(deletedRange.hfParaIndex, 1);
+    assert.equal(readHeaderFooterInfo(doc, 0, true, 0)?.paraCount, 2);
+
+    const mergedPos = mergePrevParagraph(doc, { ...hc, hfParaIndex: 1, charOffset: 0 }, noopBlocked) as HeaderFooterCursor | null;
+    assert.ok(mergedPos && mergedPos.hfParaIndex === 0);
+
+    // Character formatting ON -> OFF and paragraph alignment in header
+    const selStart: HeaderFooterCursor = { ...hc, hfParaIndex: 0, charOffset: 0 };
+    const selEnd: HeaderFooterCursor = { ...hc, hfParaIndex: 0, charOffset: 3 };
+    assert.equal(Boolean(readSelectionCharProps(doc, selStart, selEnd).bold), false);
+    assert.equal(applyCharFormatToSelection(doc, selStart, selEnd, { bold: true }, noopBlocked, noopBlocked), true);
+    assert.equal(readSelectionCharProps(doc, selStart, selEnd).bold, true);
+    assert.equal(readCharPropsAt(doc, { ...hc, hfParaIndex: 0, charOffset: 1 }).bold, true);
+    assert.equal(applyCharFormatToSelection(doc, selStart, selEnd, { bold: false }, noopBlocked, noopBlocked), true);
+    assert.equal(readSelectionCharProps(doc, selStart, selEnd).bold, false);
+
+    applyParagraphFormat(doc, hc, { alignment: 'right' });
+    assert.equal(readParaPropsAt(doc, hc).alignment, 'right');
+
+    // Footer text edit
+    assert.equal(insertTextAt(doc, { ...footerHit!, charOffset: 0 }, '새 ', noopBlocked), true);
+    assert.equal(readHeaderFooterInfo(doc, 0, false, 0)?.text, '새 꼬리말 안내');
+
+    // Round-trip save & reopen
+    const { bytes } = exportDocumentBytes(doc, 'hwpx');
+    const reopened = openHwpBytes(bytes, 'hwpx');
+    try {
+      assert.ok((readHeaderFooterInfo(reopened.doc, 0, true, 0)?.text ?? '').includes('머리말'));
+      assert.equal(readHeaderFooterInfo(reopened.doc, 0, false, 0)?.text, '새 꼬리말 안내');
+    } finally {
+      safeFreeDocument(reopened.doc);
+    }
+  } finally {
+    safeFreeDocument(doc);
   }
 });

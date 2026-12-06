@@ -53,7 +53,29 @@ export interface CellCursor {
   cellPath?: CellPathStep[];
 }
 
-export type CursorPosition = BodyCursor | CellCursor;
+export interface FootnoteCursor {
+  kind: 'footnote';
+  sectionIndex: number;
+  parentParaIndex: number;
+  controlIndex: number;
+  fnParaIndex: number;
+  charOffset: number;
+  pageIndex: number;
+  footnoteIndex: number;
+  footnoteNumber?: number;
+}
+
+export interface HeaderFooterCursor {
+  kind: 'headerFooter';
+  sectionIndex: number;
+  isHeader: boolean;
+  applyTo: number;
+  hfParaIndex: number;
+  charOffset: number;
+  pageIndex: number;
+}
+
+export type CursorPosition = BodyCursor | CellCursor | FootnoteCursor | HeaderFooterCursor;
 
 export interface CursorRect {
   pageIndex: number;

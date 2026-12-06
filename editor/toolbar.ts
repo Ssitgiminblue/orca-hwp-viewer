@@ -18,6 +18,7 @@ export interface ToolbarOptions {
   setStatusText: (text: string) => void;
   onToggleViewOnly: () => void;
   onToggleDarkPaper: () => void;
+  onFontsChanged?: () => void;
 }
 
 export class ToolbarController {
@@ -106,7 +107,7 @@ export class ToolbarController {
       }
     }
     const alignButtons = this.formatBarEl.querySelectorAll<HTMLButtonElement>('[data-align]');
-    for (const btn of alignButtons) {
+    for (const btn of Array.from(alignButtons)) {
       btn.classList.toggle('is-active', btn.dataset.align === state.paraProps.alignment);
     }
     if (Array.from(this.selectStyleEl.options).some((o) => Number(o.value) === state.styleId)) {
@@ -120,7 +121,7 @@ export class ToolbarController {
   }
 
   populateStyles(): void {
-    this.selectStyleEl.innerHTML = '';
+    this.selectStyleEl.replaceChildren();
     for (const st of this.options.editor.getStyleList()) {
       const opt = document.createElement('option');
       opt.value = String(st.id);
@@ -134,7 +135,7 @@ export class ToolbarController {
 
   populateFonts(extraDocFonts: readonly string[] = []): void {
     const prevValue = this.selectFontFamilyEl.value;
-    this.selectFontFamilyEl.innerHTML = '';
+    this.selectFontFamilyEl.replaceChildren();
     const seen = new Set<string>();
     const catalog = this.options.fontLoader.getCatalog();
 
@@ -211,8 +212,17 @@ export class ToolbarController {
   }
 
   private bindEvents(): void {
+    this.bindNavigationEvents();
+    this.bindViewEvents();
+    this.bindDropdownMenus();
+    this.bindFormattingEvents();
+    this.bindTableEvents();
+  }
+
+  /** Connect the sidebar and page navigation controls. */
+  private bindNavigationEvents(): void {
     const { signal } = this.ac;
-    const { viewport, sidebar, editor, fontLoader, scrollEl } = this.options;
+    const { sidebar, viewport } = this.options;
 
     byId('btn-sidebar').addEventListener(
       'click',
@@ -237,7 +247,12 @@ export class ToolbarController {
       },
       { signal }
     );
+  }
 
+  /** Handle zoom and viewing mode changes. */
+  private bindViewEvents(): void {
+    const { signal } = this.ac;
+    const { viewport, scrollEl } = this.options;
     this.selectZoomEl.addEventListener(
       'change',
       () => {
@@ -277,58 +292,38 @@ export class ToolbarController {
     this.btnDarkPaperEl.addEventListener('click', () => this.options.onToggleDarkPaper(), {
       signal
     });
+  }
 
-    // Popover toggles
-    byId('btn-export-menu').addEventListener(
-      'click',
-      (e) => {
-        e.stopPropagation();
-        this.menuTableInsertEl.classList.remove('is-open');
-        this.menuExportEl.classList.toggle('is-open');
-      },
-      { signal }
-    );
-    byId('btn-table-menu').addEventListener(
-      'click',
-      (e) => {
-        e.stopPropagation();
-        this.menuExportEl.classList.remove('is-open');
-        this.menuTableInsertEl.classList.toggle('is-open');
-      },
-      { signal }
-    );
-    document.addEventListener(
-      'click',
-      (e) => {
-        const target = e.target as Element | null;
-        if (!target?.closest('.hwp-menu-wrap')) {
-          this.menuExportEl.classList.remove('is-open');
-          this.menuTableInsertEl.classList.remove('is-open');
-        }
-      },
-      { signal }
-    );
+  /** Keep one dropdown open until another is chosen or the user clicks outside. */
+  private bindDropdownMenus(): void {
+    const { signal } = this.ac;
+    const menus = [
+      [byId('btn-export-menu'), this.menuExportEl],
+      [byId('btn-table-menu'), this.menuTableInsertEl]
+    ] as const;
+    const closeMenus = () => {
+      for (const [, menu] of menus) menu.classList.remove('is-open');
+    };
+    for (const [button, menu] of menus) {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const open = !menu.classList.contains('is-open');
+        closeMenus();
+        menu.classList.toggle('is-open', open);
+      }, { signal });
+    }
+    document.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element && event.target.closest('.hwp-menu-wrap'))) closeMenus();
+    }, { signal });
+  }
 
-    // Formatting buttons
+  /** Connect text and paragraph formatting controls. */
+  private bindFormattingEvents(): void {
+    const { signal } = this.ac;
+    const { editor } = this.options;
     this.btnUndoEl.addEventListener('click', () => editor.undo(), { signal });
     this.btnRedoEl.addEventListener('click', () => editor.redo(), { signal });
-    this.btnBoldEl.addEventListener(
-      'click',
-      () => {
-        editor.toggleCharFlag('bold');
-        const currentFont = this.selectFontFamilyEl.value;
-        if (currentFont && this.btnBoldEl.classList.contains('is-active')) {
-          void fontLoader.ensureSecondaryWeightsLoaded(currentFont).then((loaded) => {
-            const doc = this.options.getDocument();
-            if (loaded && doc) {
-              resetMeasureFontCache();
-              viewport.syncDocumentPages(doc, 0);
-            }
-          });
-        }
-      },
-      { signal }
-    );
+    this.btnBoldEl.addEventListener('click', () => this.toggleBold(), { signal });
     this.btnItalicEl.addEventListener('click', () => editor.toggleCharFlag('italic'), { signal });
     this.btnUnderlineEl.addEventListener('click', () => editor.toggleCharFlag('underline'), {
       signal
@@ -342,25 +337,7 @@ export class ToolbarController {
       () => editor.applyStyle(Number(this.selectStyleEl.value)),
       { signal }
     );
-    this.selectFontFamilyEl.addEventListener(
-      'change',
-      async () => {
-        const fontName = this.selectFontFamilyEl.value;
-        if (!fontName) return;
-        const prevStatus = this.options.getStatusText();
-        const loadingText = `${fontName} 글꼴 적용 중...`;
-        this.options.setStatusText(loadingText);
-        const loaded = await fontLoader.ensureFamilyLoaded(fontName, { primaryOnly: true });
-        if (loaded) {
-          resetMeasureFontCache();
-        }
-        editor.applyFontFamily(fontName);
-        if (this.options.getStatusText() === loadingText) {
-          this.options.setStatusText(prevStatus || '저장됨');
-        }
-      },
-      { signal }
-    );
+    this.selectFontFamilyEl.addEventListener('change', () => this.applySelectedFont(), { signal });
     this.selectFontSizeEl.addEventListener(
       'change',
       () =>
@@ -384,7 +361,7 @@ export class ToolbarController {
       () => editor.setLineSpacing(Number(this.selectLineSpacingEl.value)),
       { signal }
     );
-    for (const btn of this.formatBarEl.querySelectorAll<HTMLButtonElement>('[data-align]')) {
+    for (const btn of Array.from(this.formatBarEl.querySelectorAll<HTMLButtonElement>('[data-align]'))) {
       btn.addEventListener(
         'click',
         () => {
@@ -394,7 +371,55 @@ export class ToolbarController {
         { signal }
       );
     }
+  }
 
+  /** Load secondary weights when enabling bold so page measurements stay current. */
+  private async toggleBold(): Promise<void> {
+    const { editor, fontLoader, viewport } = this.options;
+    const targetDoc = this.options.getDocument();
+    editor.toggleCharFlag('bold');
+    const font = this.selectFontFamilyEl.value;
+    if (!targetDoc || !font || !this.btnBoldEl.classList.contains('is-active')) return;
+    const loaded = await fontLoader.ensureSecondaryWeightsLoaded(font);
+    if (!loaded || this.ac.signal.aborted || targetDoc === null || this.options.getDocument() !== targetDoc) {
+      return;
+    }
+    if (this.options.onFontsChanged) {
+      this.options.onFontsChanged();
+    } else {
+      resetMeasureFontCache();
+      viewport.syncDocumentPages(targetDoc, 0);
+    }
+  }
+
+  /** Apply the chosen family synchronously, then load its primary font face asynchronously. */
+  private async applySelectedFont(): Promise<void> {
+    const { editor, fontLoader } = this.options;
+    const fontName = this.selectFontFamilyEl.value;
+    if (!fontName) return;
+    const targetDoc = this.options.getDocument();
+    editor.applyFontFamily(fontName);
+    if (targetDoc === null) return;
+    const prevStatus = this.options.getStatusText();
+    const loadingText = `${fontName} 글꼴 적용 중...`;
+    this.options.setStatusText(loadingText);
+    try {
+      const loaded = await fontLoader.ensureFamilyLoaded(fontName, { primaryOnly: true });
+      if (!this.ac.signal.aborted && targetDoc !== null && this.options.getDocument() === targetDoc) {
+        if (loaded) resetMeasureFontCache();
+        this.options.onFontsChanged?.();
+      }
+    } finally {
+      if (!this.ac.signal.aborted && this.options.getStatusText() === loadingText) {
+        this.options.setStatusText(prevStatus || '저장됨');
+      }
+    }
+  }
+
+  /** Connect table insertion and row and column editing controls. */
+  private bindTableEvents(): void {
+    const { signal } = this.ac;
+    const { editor } = this.options;
     byId('btn-table-create').addEventListener(
       'click',
       () => {

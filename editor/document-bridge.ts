@@ -52,18 +52,13 @@ export async function startDocumentBridge(options?: {
 
   const initialDoc = await docApi.get();
   let currentFileName = extractHostFileName(initialDoc);
-  let hintedType: SourceFormat = initialDoc.fileType
-    ? normalizeSourceFormat(initialDoc.fileType)
-    : 'hwpx';
+  let hintedType = normalizeSourceFormat(initialDoc.fileType);
 
   const session = await docApi.session<DocumentPayload>({
     debounceMs: options?.debounceMs ?? 400,
     decode: (content) => {
       const bytes = toUint8Array(content);
-      const fileType =
-        bytes.byteLength === 0
-          ? hintedType
-          : detectFormatFromBytes(bytes, hintedType);
+      const fileType = detectFormatFromBytes(bytes, hintedType);
       return { bytes, fileType };
     },
     encode: (payload) => ({

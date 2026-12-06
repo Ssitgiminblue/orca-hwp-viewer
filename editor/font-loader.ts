@@ -1,3 +1,4 @@
+import type { HwpDocument } from './vendor/rhwp/rhwp.js';
 import '../shared/protocol';
 import type {
   FontCatalogResponse,
@@ -6,32 +7,26 @@ import type {
   FontFamilySummary,
   FontSourceKind
 } from '../shared/protocol';
+import { FontByteCache } from './font-cache';
+import { bestFace, indexFamilies, lookupFamily } from './font-matching';
 import { repairTrueTypeFont } from './ttf-repair';
 import { decodeBase64ToBytes, toExactArrayBuffer } from './utils';
 
 const CHUNK_SIZE = 650 * 1024;
 const MAX_RATE_LIMIT_RETRIES = 6;
+const MAX_RAW_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_DOCUMENT_FACES_PER_FAMILY = 4;
+const DEFAULT_OTF_MAX_FACES = 4;
+const DEFAULT_OTF_MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024;
 
-const CROSS_ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['hcrbatang', '함초롬바탕'],
-  ['hcrdotum', '함초롬돋움'],
-  ['haansoftbatang', '한컴바탕'],
-  ['haansoftdotum', '한컴돋움'],
-  ['malgungothic', '맑은고딕'],
-  ['hancomgothic', '한컴고딕'],
-  ['hansantteutdotum', '한컴산뜻돋움'],
-  ['hymjre', 'hy견명조'],
-  ['hysnrl', 'hy센스l'],
-  ['hysm', 'hy신명조'],
-  ['hygtre', 'hy견고딕']
-];
+interface NativeOtfFontRequest {
+  family?: string;
+  bold?: boolean;
+  italic?: boolean;
+}
 
 function needsIpcStreaming(source: FontSourceKind): boolean {
   return source === 'hancom' || source === 'custom';
-}
-
-function normalizeKey(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, '');
 }
 
 function delay(ms: number): Promise<void> {
@@ -60,10 +55,12 @@ async function requestWithRetry<K extends 'fonts.catalog' | 'fonts.readChunk'>(
 }
 
 export class HostFontLoader {
-  private catalog: FontCatalogResponse = { families: [], scannedDirs: [], totalFaces: 0 };
+  private catalog: FontCatalogResponse = { families: [], scannedDirCount: 0, totalFaces: 0 };
   private aliasIndex = new Map<string, FontFamilySummary>();
   private faceCache = new Map<string, Promise<boolean>>();
   private loadedFaceIds = new Set<string>();
+  private rawFaceBytes = new FontByteCache(MAX_RAW_CACHE_BYTES);
+  private rawBytesPending = new Map<string, Promise<Uint8Array | null>>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
 
@@ -78,7 +75,7 @@ export class HostFontLoader {
     try {
       const res = await requestWithRetry('fonts.catalog', {});
       this.catalog = res;
-      this.rebuildIndex();
+      this.aliasIndex = indexFamilies(res.families);
     } catch {
       // Keep empty catalog if worker is unavailable
     }
@@ -86,26 +83,46 @@ export class HostFontLoader {
   }
 
   findFamily(name: string): FontFamilySummary | null {
-    if (!name) return null;
-    const key = normalizeKey(name);
-    const direct = this.aliasIndex.get(key);
-    if (direct) return direct;
+    return lookupFamily(this.aliasIndex, name);
+  }
 
-    for (const [a, b] of CROSS_ALIAS_PAIRS) {
-      if (key === a) {
-        const hit = this.aliasIndex.get(b);
-        if (hit) return hit;
-      } else if (key === b) {
-        const hit = this.aliasIndex.get(a);
-        if (hit) return hit;
-      }
+  findBestFace(familyName: string, bold = false, italic = false): FontFaceRecord | null {
+    return bestFace(this.findFamily(familyName), bold, italic);
+  }
+
+  async loadRawFaceBytes(face: FontFaceRecord): Promise<Uint8Array | null> {
+    if (this.disposed) {
+      return null;
     }
-    return null;
+    const cached = this.rawFaceBytes.get(face.id);
+    if (cached) {
+      return cached;
+    }
+    const pending = this.rawBytesPending.get(face.id);
+    if (pending) {
+      return pending;
+    }
+
+    const run = this.enqueue(async () => {
+      if (this.disposed) {
+        return null;
+      }
+      const bytes = await this.downloadFaceBytes(face);
+      if (bytes && !this.disposed) {
+        this.rawFaceBytes.set(face.id, bytes);
+      }
+      return bytes;
+    }).finally(() => {
+      this.rawBytesPending.delete(face.id);
+    });
+
+    this.rawBytesPending.set(face.id, run);
+    return run;
   }
 
   async ensureFamilyLoaded(
     familyName: string,
-    options?: { primaryOnly?: boolean; extraAlias?: string }
+    options?: { primaryOnly?: boolean; maxFaces?: number; extraAlias?: string }
   ): Promise<boolean> {
     const family = this.findFamily(familyName);
     if (!family || family.faces.length === 0) {
@@ -121,7 +138,12 @@ export class HostFontLoader {
     }
     const aliasList = Array.from(aliases);
 
-    const targets = options?.primaryOnly ? [family.faces[0]] : family.faces;
+    const limit = options?.primaryOnly
+      ? 1
+      : typeof options?.maxFaces === 'number' && options.maxFaces > 0
+        ? options.maxFaces
+        : family.faces.length;
+    const targets = family.faces.slice(0, limit);
     let anyLoaded = false;
     for (const face of targets) {
       if (this.disposed) break;
@@ -180,7 +202,7 @@ export class HostFontLoader {
     for (const item of matched) {
       if (this.disposed) return loadedCount;
       const ok = await this.ensureFamilyLoaded(item.summary.name, {
-        primaryOnly: true,
+        maxFaces: MAX_DOCUMENT_FACES_PER_FAMILY,
         extraAlias: item.requestedName
       });
       if (ok) loadedCount += 1;
@@ -190,21 +212,121 @@ export class HostFontLoader {
     return loadedCount;
   }
 
-  dispose(): void {
-    this.disposed = true;
-  }
+  async loadNativeOtfFontsForDocument(
+    doc: HwpDocument,
+    options?: { maxFaces?: number; maxDownloadBytes?: number; isCurrent?: () => boolean }
+  ): Promise<number> {
+    const isStale = (): boolean =>
+      this.disposed || Boolean(options?.isCurrent && !options.isCurrent());
+    if (isStale()) {
+      return 0;
+    }
 
-  private rebuildIndex(): void {
-    this.aliasIndex.clear();
-    for (const fam of this.catalog.families) {
-      this.aliasIndex.set(normalizeKey(fam.name), fam);
-      for (const alias of fam.aliases) {
-        const key = normalizeKey(alias);
-        if (!this.aliasIndex.has(key)) {
-          this.aliasIndex.set(key, fam);
-        }
+    let requests: NativeOtfFontRequest[] = [];
+    try {
+      const raw = doc.getNativeOtfFontRequests();
+      if (!raw) {
+        return 0;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        return 0;
+      }
+      requests = parsed as NativeOtfFontRequest[];
+    } catch {
+      return 0;
+    }
+
+    const maxFaces = options?.maxFaces ?? DEFAULT_OTF_MAX_FACES;
+    const maxDownloadBytes = options?.maxDownloadBytes ?? DEFAULT_OTF_MAX_DOWNLOAD_BYTES;
+    const selectedFaces = this.selectNativeFaces(requests, maxFaces, maxDownloadBytes);
+    const loadedByFaceId = new Map<string, Uint8Array>();
+    for (const face of selectedFaces) {
+      if (isStale()) {
+        return 0;
+      }
+      const bytes = await this.loadRawFaceBytes(face);
+      if (isStale()) {
+        return 0;
+      }
+      if (bytes && bytes.byteLength > 0) {
+        loadedByFaceId.set(face.id, bytes);
       }
     }
+
+    if (loadedByFaceId.size === 0 || isStale()) {
+      return 0;
+    }
+
+    try {
+      const changed = doc.prepareNativeOtfFontFaces((reqJson: string) => {
+        try {
+          const req = JSON.parse(reqJson) as NativeOtfFontRequest;
+          const face = this.matchNativeOtfFace(
+            req,
+            (candidate) => loadedByFaceId.has(candidate.id)
+          );
+          if (face) {
+            const bytes = loadedByFaceId.get(face.id);
+            if (bytes) {
+              return { bytes, faceIndex: 0 };
+            }
+          }
+        } catch {
+          // Ignore malformed request JSON
+        }
+        return null;
+      });
+      return changed ? loadedByFaceId.size : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.rawFaceBytes.clear();
+    this.rawBytesPending.clear();
+  }
+
+  /** Select distinct faces in request order, charging only uncached bytes. */
+  private selectNativeFaces(
+    requests: NativeOtfFontRequest[],
+    maxFaces: number,
+    maxDownloadBytes: number
+  ): FontFaceRecord[] {
+    const selected = new Map<string, FontFaceRecord>();
+    let remainingBytes = maxDownloadBytes;
+    for (const req of requests) {
+      if (selected.size >= maxFaces) break;
+      const face = this.matchNativeOtfFace(req, (candidate) =>
+        selected.has(candidate.id) || this.rawFaceBytes.has(candidate.id) ||
+        Math.max(0, candidate.sizeBytes || 0) <= remainingBytes
+      );
+      if (!face || selected.has(face.id)) continue;
+      selected.set(face.id, face);
+      if (!this.rawFaceBytes.has(face.id)) {
+        remainingBytes -= Math.max(0, face.sizeBytes || 0);
+      }
+    }
+    return Array.from(selected.values());
+  }
+
+  private matchNativeOtfFace(
+    request: NativeOtfFontRequest,
+    accept: (face: FontFaceRecord) => boolean
+  ): FontFaceRecord | null {
+    const candidates = (request.family ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const candidate of candidates) {
+      const face = this.findBestFace(candidate, Boolean(request.bold), Boolean(request.italic));
+      if (face && accept(face)) {
+        return face;
+      }
+    }
+    return null;
   }
 
   private loadFace(face: FontFaceRecord, aliases: string[]): Promise<boolean> {
@@ -220,11 +342,11 @@ export class HostFontLoader {
       return existing;
     }
 
-    const run = this.enqueue(async () => {
+    const run = (async () => {
       if (this.disposed || typeof FontFace === 'undefined' || typeof document === 'undefined') {
         return false;
       }
-      const bytes = await this.downloadFaceBytes(face);
+      const bytes = await this.loadRawFaceBytes(face);
       if (!bytes || this.disposed) {
         return false;
       }
@@ -233,7 +355,7 @@ export class HostFontLoader {
         this.loadedFaceIds.add(face.id);
       }
       return registered;
-    });
+    })();
 
     this.faceCache.set(face.id, run);
     return run;
@@ -291,15 +413,18 @@ export class HostFontLoader {
     };
 
     let registered = 0;
-    repairTrueTypeFont(bytes);
-    const ab = toExactArrayBuffer(bytes);
+    // Keep the original glyph data for rhwp when repairing the browser copy.
+    const repairCopy = bytes.slice();
+    repairTrueTypeFont(repairCopy);
+    const ab = toExactArrayBuffer(repairCopy);
 
     for (const alias of aliases) {
       if (!alias) continue;
       try {
         const ff = new FontFace(alias, ab, descriptor);
         await ff.load();
-        document.fonts.add(ff);
+        const fonts = document.fonts as FontFaceSet & { add(font: FontFace): unknown };
+        fonts.add(ff);
         registered += 1;
       } catch {
         // If Chromium OTS rejects this legacy font binary, avoid retrying duplicate base64 loads

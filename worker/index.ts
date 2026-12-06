@@ -15,13 +15,15 @@ function makeHostError(code: 'invalid_params' | 'action_failed', message: string
 export default function activate(orca: OrcaWorkerApi): void {
   let cachedScan: FontScanResult | null = null;
   let scanPromise: Promise<FontScanResult> | null = null;
+  let scanRevision = 0;
 
   const ensureScanned = async (): Promise<FontScanResult> => {
     if (cachedScan) {
       return cachedScan;
     }
     if (!scanPromise) {
-      scanPromise = (async () => {
+      const rev = scanRevision;
+      const currentPromise = (async () => {
         let extraDirs = '';
         try {
           const val = await orca.settings.get('extraFontDirs');
@@ -32,22 +34,35 @@ export default function activate(orca: OrcaWorkerApi): void {
           // Proceed with built-in font paths if settings:own is not yet read
         }
         const result = await scanInstalledFonts(extraDirs);
-        cachedScan = result;
-        orca.log(
-          `[fonts] scanned ${result.catalog.scannedDirs.length} dir(s), ${result.catalog.families.length} families (${result.catalog.totalFaces} faces)`
-        );
+        if (rev === scanRevision) {
+          cachedScan = result;
+          orca.log(
+            `[fonts] scanned ${result.catalog.scannedDirCount} dir(s), ${result.catalog.families.length} families (${result.catalog.totalFaces} faces)`
+          );
+        }
         return result;
       })().finally(() => {
-        scanPromise = null;
+        if (scanPromise === currentPromise) {
+          scanPromise = null;
+        }
       });
+      scanPromise = currentPromise;
     }
-    return scanPromise;
+
+    const revAtCall = scanRevision;
+    const result = await scanPromise;
+    if (revAtCall !== scanRevision || cachedScan !== result) {
+      return ensureScanned();
+    }
+    return result;
   };
 
   try {
     orca.settings.onDidChange(({ key }) => {
       if (key === 'extraFontDirs') {
+        scanRevision += 1;
         cachedScan = null;
+        scanPromise = null;
       }
     });
   } catch {
@@ -78,7 +93,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     const requestedLen = Math.floor(Number(req.length ?? MAX_CHUNK_BYTES));
     const clampedLen = Math.max(1, Math.min(MAX_CHUNK_BYTES, requestedLen));
-    const toRead = Math.max(0, Math.min(clampedLen, loc.sizeBytes - offset));
+    const toRead = Math.min(clampedLen, loc.sizeBytes - offset);
 
     if (toRead === 0) {
       return {
@@ -95,7 +110,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       fh = await open(loc.filePath, 'r');
       const buf = Buffer.allocUnsafe(toRead);
       const res = await fh.read(buf, 0, toRead, offset);
-      const slice = res.bytesRead === toRead ? buf : buf.subarray(0, res.bytesRead);
+      const slice = buf.subarray(0, res.bytesRead);
       return {
         id: req.id,
         offset,

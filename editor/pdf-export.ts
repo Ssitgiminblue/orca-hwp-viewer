@@ -1,7 +1,6 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
-import { parseJsonSafe } from './engine';
-import type { PageInfo } from './types';
-import { decodeBase64ToBytes, defaultPageInfo } from './utils';
+import { readPageInfo } from './engine';
+import { decodeBase64ToBytes } from './utils';
 
 export interface PdfPageImage {
   widthPt: number;
@@ -14,7 +13,20 @@ export interface PdfPageImage {
 export interface PdfExportOptions {
   scale?: number;
   jpegQuality?: number;
+  signal?: AbortSignal;
   onProgress?: (page: number, total: number) => void;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) {
+    return;
+  }
+  if (typeof DOMException !== 'undefined') {
+    throw new DOMException('PDF 내보내기가 취소되었습니다.', 'AbortError');
+  }
+  const err = new Error('PDF 내보내기가 취소되었습니다.');
+  err.name = 'AbortError';
+  throw err;
 }
 
 const PDF_BINARY_HEADER = new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]);
@@ -146,6 +158,9 @@ export async function exportDocumentToPdfBytes(
   doc: HwpDocument,
   options?: PdfExportOptions
 ): Promise<Uint8Array> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
+
   if (typeof document === 'undefined') {
     throw new Error('PDF 내보내기는 브라우저 환경에서만 사용할 수 있습니다.');
   }
@@ -169,7 +184,8 @@ export async function exportDocumentToPdfBytes(
 
   try {
     for (let i = 0; i < pageCount; i++) {
-      const info = parseJsonSafe<PageInfo>(doc.getPageInfo(i), defaultPageInfo(i));
+      throwIfAborted(signal);
+      const info = readPageInfo(doc, i);
 
       const widthPt = (Math.max(100, info.width) * 72) / 96;
       const heightPt = (Math.max(100, info.height) * 72) / 96;
@@ -186,6 +202,7 @@ export async function exportDocumentToPdfBytes(
       flatCtx.drawImage(renderCanvas, 0, 0);
 
       const jpegBytes = await canvasToJpegBytes(flatCanvas, jpegQuality);
+      throwIfAborted(signal);
       pageImages.push({
         widthPt,
         heightPt,
@@ -202,5 +219,6 @@ export async function exportDocumentToPdfBytes(
     flatCanvas.height = 0;
   }
 
+  throwIfAborted(signal);
   return buildPdfFromJpegPages(pageImages);
 }

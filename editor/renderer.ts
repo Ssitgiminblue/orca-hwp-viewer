@@ -1,8 +1,9 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
-import { parseJsonSafe } from './engine';
-import { isSafeExternalUrl } from './sanitize';
-import type { CursorRect, HitTestResponse, PageInfo, SelectionRect, ZoomMode } from './types';
-import { DEFAULT_A4_HEIGHT, DEFAULT_A4_WIDTH, defaultPageInfo } from './utils';
+import { readPageInfo } from './engine';
+import { drawPageOverlays } from './page-overlays';
+import { resolvePageLink } from './page-links';
+import type { CursorRect, PageInfo, SelectionRect, ZoomMode } from './types';
+import { DEFAULT_A4_HEIGHT, DEFAULT_A4_WIDTH } from './utils';
 
 interface PageSlot {
   pageIndex: number;
@@ -37,6 +38,7 @@ export class PageViewport {
   private searchOverlays: SelectionRect[] = [];
   private activeSearchPage = -1;
   private onPageChange?: (pageIndex: number) => void;
+  private onPageCountChange?: (pageCount: number) => void;
   private onZoomChange?: (scale: number, mode: ZoomMode) => void;
   private onExternalLinkClick?: (url: string) => void;
 
@@ -45,6 +47,7 @@ export class PageViewport {
     pagesEl: HTMLElement,
     callbacks?: {
       onPageChange?: (pageIndex: number) => void;
+      onPageCountChange?: (pageCount: number) => void;
       onZoomChange?: (scale: number, mode: ZoomMode) => void;
       onExternalLinkClick?: (url: string) => void;
     }
@@ -52,6 +55,7 @@ export class PageViewport {
     this.scrollEl = scrollEl;
     this.pagesEl = pagesEl;
     this.onPageChange = callbacks?.onPageChange;
+    this.onPageCountChange = callbacks?.onPageCountChange;
     this.onZoomChange = callbacks?.onZoomChange;
     this.onExternalLinkClick = callbacks?.onExternalLinkClick;
 
@@ -102,7 +106,7 @@ export class PageViewport {
 
     const count = Math.max(0, doc.pageCount());
     for (let i = 0; i < count; i++) {
-      const info = this.readPageInfo(doc, i);
+      const info = readPageInfo(doc, i);
       this.slots.push(this.createSlot(i, info));
     }
 
@@ -130,12 +134,13 @@ export class PageViewport {
       const prevTop = this.scrollEl.scrollTop;
       this.mountDocument(doc, true);
       this.scrollEl.scrollTop = prevTop;
+      this.onPageCountChange?.(nextCount);
       return;
     }
 
     for (let i = Math.max(0, dirtyFromPage); i < this.slots.length; i++) {
       const slot = this.slots[i];
-      const nextInfo = this.readPageInfo(doc, i);
+      const nextInfo = readPageInfo(doc, i);
       slot.info = nextInfo;
       slot.rendered = false;
       slot.renderedScale = 0;
@@ -277,10 +282,6 @@ export class PageViewport {
     this.doc = null;
   }
 
-  private readPageInfo(doc: HwpDocument, pageIndex: number): PageInfo {
-    return parseJsonSafe<PageInfo>(doc.getPageInfo(pageIndex), defaultPageInfo(pageIndex));
-  }
-
   private createSlot(pageIndex: number, info: PageInfo): PageSlot {
     const slotEl = document.createElement('div');
     slotEl.className = 'hwp-page-slot';
@@ -418,7 +419,15 @@ export class PageViewport {
       try {
         slot.errorEl.classList.remove('is-visible');
         slot.errorEl.textContent = '';
-        doc.renderPageToCanvas(pageIndex, slot.canvasEl, targetScale);
+        try {
+          doc.renderPageToCanvas(pageIndex, slot.canvasEl, targetScale);
+        } catch (renderError) {
+          if (!doc.canvasMetricsActive()) {
+            throw renderError;
+          }
+          doc.selectCanvasMetrics(false);
+          doc.renderPageToCanvas(pageIndex, slot.canvasEl, targetScale);
+        }
         slot.rendered = true;
         slot.renderedScale = targetScale;
       } catch (error) {
@@ -463,48 +472,9 @@ export class PageViewport {
   }
 
   private redrawOverlays(): void {
-    for (const slot of this.slots) {
-      slot.overlayEl.innerHTML = '';
-    }
-
-    for (const rect of this.searchOverlays) {
-      const slot = this.slots[rect.pageIndex];
-      if (!slot) continue;
-      const el = document.createElement('div');
-      el.className =
-        rect.pageIndex === this.activeSearchPage
-          ? 'hwp-search-rect hwp-search-rect-active'
-          : 'hwp-search-rect';
-      el.style.left = `${rect.x}px`;
-      el.style.top = `${rect.y}px`;
-      el.style.width = `${Math.max(2, rect.width)}px`;
-      el.style.height = `${Math.max(4, rect.height)}px`;
-      slot.overlayEl.appendChild(el);
-    }
-
-    for (const rect of this.selectionOverlays) {
-      const slot = this.slots[rect.pageIndex];
-      if (!slot) continue;
-      const el = document.createElement('div');
-      el.className = 'hwp-selection-rect';
-      el.style.left = `${rect.x}px`;
-      el.style.top = `${rect.y}px`;
-      el.style.width = `${Math.max(2, rect.width)}px`;
-      el.style.height = `${Math.max(4, rect.height)}px`;
-      slot.overlayEl.appendChild(el);
-    }
-
-    if (this.caretOverlay) {
-      const slot = this.slots[this.caretOverlay.pageIndex];
-      if (slot) {
-        const caretEl = document.createElement('div');
-        caretEl.className = 'hwp-caret';
-        caretEl.style.left = `${this.caretOverlay.x}px`;
-        caretEl.style.top = `${this.caretOverlay.y}px`;
-        caretEl.style.height = `${Math.max(12, this.caretOverlay.height)}px`;
-        slot.overlayEl.appendChild(caretEl);
-      }
-    }
+    drawPageOverlays(
+      this.slots, this.searchOverlays, this.activeSearchPage, this.selectionOverlays, this.caretOverlay
+    );
   }
 
   private handleScroll = (): void => {
@@ -545,44 +515,10 @@ export class PageViewport {
     if (!coords) {
       return;
     }
-    try {
-      const rawHit = this.doc.hitTest(coords.pageIndex, coords.x, coords.y);
-      const hit = parseJsonSafe<HitTestResponse | null>(rawHit, null);
-      if (!hit) {
-        return;
-      }
-      const target = {
-        section: Number(hit.sectionIndex ?? 0),
-        para: Number(hit.cellParaIndex ?? hit.paragraphIndex ?? 0),
-        charOffset: Number(hit.charOffset ?? 0),
-        cellPath: Array.isArray(hit.cellPath) ? hit.cellPath : []
-      };
-      const rawCtx = this.doc.getHyperlinkContext(JSON.stringify(target));
-      const ctx = parseJsonSafe<{
-        links?: Array<{ start?: number; end?: number; uri?: string; url?: string }>;
-      } | null>(rawCtx, null);
-      const links = ctx?.links;
-      if (!Array.isArray(links) || links.length === 0) {
-        return;
-      }
-      const match =
-        links.find(
-          (l) =>
-            typeof l.start === 'number' &&
-            typeof l.end === 'number' &&
-            target.charOffset >= l.start &&
-            target.charOffset <= l.end
-        ) ?? links[0];
-      const externalUrl = (match?.uri ?? match?.url ?? '').trim();
-      if (!externalUrl || externalUrl.startsWith('#')) {
-        return;
-      }
-      if (isSafeExternalUrl(externalUrl)) {
-        event.preventDefault();
-        this.onExternalLinkClick?.(externalUrl);
-      }
-    } catch {
-      // Ignore hit-test / hyperlink inspection failures outside text runs
+    const url = resolvePageLink(this.doc, coords);
+    if (url) {
+      event.preventDefault();
+      this.onExternalLinkClick?.(url);
     }
   };
 
@@ -597,6 +533,6 @@ export class PageViewport {
     }
     this.slots = [];
     this.lruOrder = [];
-    this.pagesEl.innerHTML = '';
+    this.pagesEl.replaceChildren();
   }
 }

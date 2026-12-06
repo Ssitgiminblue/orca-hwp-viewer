@@ -1,7 +1,8 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
-import { parseJsonSafe } from './engine';
+import { getControlCount, parseJsonSafe, readTableDimensions, withPortableMetrics } from './engine';
 import { sanitizeSvgMarkup } from './sanitize';
-import type { CellInfo, TableDimensions } from './types';
+import { escapeHtml } from './utils';
+import type { CellInfo } from './types';
 
 interface HeaderFooterEntry {
   section: number;
@@ -16,11 +17,6 @@ interface FootnoteEntry {
 }
 
 const HEADING_STYLE_RE = /(?:개요|Outline)\s*([1-7])/i;
-
-function getControlCount(doc: HwpDocument, section: number, para: number): number {
-  const positions = parseJsonSafe<unknown[]>(doc.getControlTextPositions(section, para), []);
-  return Array.isArray(positions) ? positions.length : 0;
-}
 
 function getEquationScript(
   doc: HwpDocument,
@@ -71,23 +67,15 @@ function getTableMatrix(
   para: number,
   controlIdx: number
 ): string[][] | null {
-  let dims: TableDimensions | null = null;
-  try {
-    const raw = doc.getTableDimensions(section, para, controlIdx);
-    if (!raw || raw === 'null') {
-      return null;
-    }
-    dims = JSON.parse(raw) as TableDimensions;
-  } catch {
-    return null;
-  }
+  const dims = readTableDimensions(doc, section, para, controlIdx);
   const rows = Number(dims?.rowCount ?? 0);
   const cols = Number(dims?.colCount ?? 0);
   const cellCount = Number(dims?.cellCount ?? rows * cols);
-  if (rows <= 0 || cols <= 0) {
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows <= 0 || cols <= 0) {
     return null;
   }
 
+  if (!Number.isSafeInteger(cellCount)) return null;
   const grid: string[][] = Array.from({ length: rows }, () => Array(cols).fill(''));
   for (let ci = 0; ci < cellCount; ci++) {
     let row = Math.floor(ci / cols);
@@ -99,7 +87,7 @@ function getTableMatrix(
     } catch {
       // Fall back to row-major grid placement
     }
-    if (row >= 0 && row < rows && col >= 0 && col < cols) {
+    if (Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < rows && col >= 0 && col < cols) {
       grid[row][col] = readCellText(doc, section, para, controlIdx, ci);
     }
   }
@@ -113,7 +101,7 @@ function getImageMime(
   controlIdx: number
 ): string | null {
   try {
-    const mime = doc.getControlImageMime(section, para, controlIdx);
+    const mime = doc.getControlImageMime(section, para, '[]', controlIdx);
     return mime ? mime : null;
   } catch {
     return null;
@@ -296,24 +284,23 @@ export function exportToPlainText(doc: HwpDocument): string {
 }
 
 export function exportPageSvg(doc: HwpDocument, pageIndex: number): string {
-  return sanitizeSvgMarkup(doc.renderPageSvg(pageIndex));
+  return withPortableMetrics(doc, () => sanitizeSvgMarkup(doc.renderPageSvg(pageIndex)));
 }
 
 export function exportToStandaloneHtml(doc: HwpDocument, title: string): string {
   const count = doc.pageCount();
   const pages: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const svg = sanitizeSvgMarkup(doc.renderPageSvg(i), `p${i}-`);
-    pages.push(`<section class="page" data-page="${i + 1}">${svg}</section>`);
-  }
-  const safeTitle = title.replace(/[<>&"]/g, (ch) =>
-    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;'
-  );
+  withPortableMetrics(doc, () => {
+    for (let i = 0; i < count; i++) {
+      const svg = sanitizeSvgMarkup(doc.renderPageSvg(i), `p${i}-`);
+      pages.push(`<section class="page" data-page="${i + 1}">${svg}</section>`);
+    }
+  });
   return `<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8" />
-<title>${safeTitle}</title>
+<title>${escapeHtml(title)}</title>
 <style>
   @page { margin: 0; }
   body { margin: 0; padding: 24px 0; background: #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif; }

@@ -1,76 +1,140 @@
 import init, { HwpDocument } from './vendor/rhwp/rhwp.js';
-import type { ContentLossReport, DocumentInfo, SourceFormat } from './types';
-import { toExactArrayBuffer } from './utils';
-
-const SERIF_FALLBACK = `'AppleMyungjo', 'NanumMyeongjo', 'Noto Serif KR', 'Batang', serif`;
-const SANS_FALLBACK = `'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'NanumGothic', sans-serif`;
-
-const FONT_FAMILY_ALIASES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/함초롬바탕|한컴바탕|HY명조|HY신명조|HY견명조|한양신명조|휴먼명조|신명조|바탕|궁서|Haansoft Batang/i, SERIF_FALLBACK],
-  [/함초롬돋움|한컴돋움|HY고딕|돋움|굴림|맑은\s*고딕|Haansoft Dotum/i, SANS_FALLBACK]
-];
+import type { ContentLossReport, DocumentInfo, PageInfo, SourceFormat, TableDimensions } from './types';
+import { defaultPageInfo, toExactArrayBuffer } from './utils';
 
 let engineInitPromise: Promise<void> | null = null;
 let measureCtx: CanvasRenderingContext2D | null = null;
 let lastMeasureFont = '';
+let lastResolvedFont = '';
 
-function mapFontStack(fontSpec: string): string {
-  for (const [pattern, stack] of FONT_FAMILY_ALIASES) {
-    if (pattern.test(fontSpec)) {
-      return `${fontSpec}, ${stack}`;
-    }
-  }
-  return fontSpec;
+export interface CanvasMetricRequest {
+  key: string;
+  cluster: string;
+  font: string;
+}
+
+interface CanvasMetricRequestPayload {
+  revision?: number;
+  requests?: CanvasMetricRequest[];
+}
+
+interface CanvasMetricReply {
+  key: string;
+  cluster: string;
+  font: string;
+  resolvedFont: string;
+  measuredAdvancePx: number;
 }
 
 export function resetMeasureFontCache(): void {
   lastMeasureFont = '';
+  lastResolvedFont = '';
 }
 
-export function installMeasureTextShim(): void {
-  const g = globalThis as typeof globalThis & {
-    measureTextWidth?: (font: string, text: string) => number;
+function measureWithCanvas(font: string, cluster: string): { width: number; resolvedFont: string } | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  if (!measureCtx) {
+    measureCtx = document.createElement('canvas').getContext('2d');
+  }
+  if (!measureCtx) {
+    return null;
+  }
+  if (font !== lastMeasureFont) {
+    measureCtx.font = font;
+    lastMeasureFont = font;
+    lastResolvedFont = measureCtx.font || font;
+  }
+  const resolvedFont = lastResolvedFont || measureCtx.font || font;
+  return {
+    width: measureCtx.measureText(cluster).width,
+    resolvedFont
   };
-  if (typeof g.measureTextWidth === 'function') {
-    return;
-  }
-
-  if (typeof document !== 'undefined') {
-    g.measureTextWidth = (font: string, text: string): number => {
-      if (!measureCtx) {
-        measureCtx = document.createElement('canvas').getContext('2d');
-      }
-      if (!measureCtx) {
-        return approximateWidth(font, text);
-      }
-      const normalized = mapFontStack(font);
-      if (normalized !== lastMeasureFont) {
-        measureCtx.font = normalized;
-        lastMeasureFont = normalized;
-      }
-      return measureCtx.measureText(text).width;
-    };
-    return;
-  }
-
-  g.measureTextWidth = approximateWidth;
 }
 
-function approximateWidth(font: string, text: string): number {
-  const match = /([0-9.]+)\s*(px|pt)?/.exec(font);
-  const size = match ? parseFloat(match[1]) : 12;
-  let width = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    const isWide =
-      (cp >= 0x3000 && cp <= 0x303f) ||
-      (cp >= 0x3040 && cp <= 0x30ff) ||
-      (cp >= 0x3400 && cp <= 0x9fff) ||
-      (cp >= 0xac00 && cp <= 0xd7a3) ||
-      (cp >= 0xff00 && cp <= 0xffef);
-    width += isWide ? size : size * 0.55;
+/**
+ * Temporarily switches a document back to portable metrics for SVG/HTML export
+ * and restores Canvas2D supplemental metrics afterwards if they were active.
+ */
+export function withPortableMetrics<T>(doc: HwpDocument, fn: () => T): T {
+  const wasCanvasActive = Boolean(doc.canvasMetricsActive());
+  if (wasCanvasActive) {
+    try {
+      doc.selectCanvasMetrics(false);
+    } catch {
+      // Ignore metric mode toggle failure
+    }
   }
-  return width;
+  try {
+    return fn();
+  } finally {
+    if (wasCanvasActive) {
+      try {
+        doc.selectCanvasMetrics(true);
+      } catch {
+        // Ignore metric mode restore failure
+      }
+    }
+  }
+}
+
+/**
+ * Collects unmeasured Canvas2D glyph/cluster requests from rhwp, measures them,
+ * registers replies for the current document/font generation, and enables Canvas metrics.
+ */
+export function syncCanvasMetrics(
+  doc: HwpDocument,
+  docGeneration: number,
+  fontGeneration: number,
+  measureFn?: (font: string, cluster: string) => number
+): boolean {
+  try {
+    const raw = doc.collectCanvasMetricRequests(docGeneration, fontGeneration);
+    const parsed = parseJsonSafe<CanvasMetricRequestPayload | null>(raw, null);
+    const revision = parsed?.revision;
+    if (typeof revision !== 'number' || !Number.isFinite(revision)) {
+      return false;
+    }
+
+    const requests = Array.isArray(parsed?.requests) ? parsed.requests : [];
+    const replies: CanvasMetricReply[] = [];
+
+    for (const req of requests) {
+      if (!req || typeof req.key !== 'string' || typeof req.cluster !== 'string' || typeof req.font !== 'string') {
+        continue;
+      }
+      let width: number;
+      let resolvedFont: string;
+      if (measureFn) {
+        width = measureFn(req.font, req.cluster);
+        resolvedFont = req.font;
+      } else {
+        const measured = measureWithCanvas(req.font, req.cluster);
+        if (measured === null) {
+          return false;
+        }
+        width = measured.width;
+        resolvedFont = measured.resolvedFont;
+      }
+      if (!Number.isFinite(width) || width <= 0) {
+        continue;
+      }
+      replies.push({
+        key: req.key,
+        cluster: req.cluster,
+        font: req.font,
+        resolvedFont,
+        measuredAdvancePx: width
+      });
+    }
+
+    doc.registerCanvasMetricReplies(docGeneration, fontGeneration, revision, JSON.stringify(replies));
+    doc.selectCanvasMetrics(true);
+    return Boolean(doc.canvasMetricsActive());
+  } catch {
+    return false;
+  }
 }
 
 interface WasmManifest {
@@ -136,7 +200,6 @@ async function fetchSplitWasmBytes(): Promise<Uint8Array> {
 export async function initRhwpEngine(wasmOverride?: BufferSource): Promise<void> {
   if (!engineInitPromise) {
     engineInitPromise = (async () => {
-      installMeasureTextShim();
       if (wasmOverride) {
         await init({ module_or_path: wasmOverride });
       } else {
@@ -284,5 +347,27 @@ export function parseJsonSafe<T>(raw: string, fallback: T): T {
     return JSON.parse(raw) as T;
   } catch {
     return fallback;
+  }
+}
+
+/** Read page geometry, using standard paper dimensions if rhwp returns no data. */
+export function readPageInfo(doc: HwpDocument, pageIndex: number): PageInfo {
+  return parseJsonSafe<PageInfo | null>(doc.getPageInfo(pageIndex), null) ?? defaultPageInfo(pageIndex);
+}
+
+/** Count the inline controls reported for a paragraph. */
+export function getControlCount(doc: HwpDocument, section: number, para: number): number {
+  const positions = parseJsonSafe<unknown>(doc.getControlTextPositions(section, para), null);
+  return Array.isArray(positions) ? positions.length : 0;
+}
+
+/** Read table geometry when the paragraph control can be inspected as a table. */
+export function readTableDimensions(
+  doc: HwpDocument, section: number, para: number, controlIndex: number
+): TableDimensions | null {
+  try {
+    return parseJsonSafe<TableDimensions | null>(doc.getTableDimensions(section, para, controlIndex), null);
+  } catch {
+    return null;
   }
 }

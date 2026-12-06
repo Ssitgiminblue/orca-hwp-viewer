@@ -1,6 +1,6 @@
 import type { HwpDocument } from './vendor/rhwp/rhwp.js';
-import { parseJsonSafe } from './engine';
-import type { SearchMatch, SelectionRect, TableDimensions } from './types';
+import { getControlCount, parseJsonSafe, readTableDimensions } from './engine';
+import type { SearchMatch, SelectionRect } from './types';
 
 interface RawReplaceAllResponse {
   ok?: boolean;
@@ -13,31 +13,87 @@ function collectMatchesInString(
   haystack: string,
   needle: string,
   caseSensitive: boolean
-): number[] {
+): Array<{ charOffset: number; length: number }> {
   if (!haystack || !needle) {
     return [];
   }
-  const source = caseSensitive ? haystack : haystack.toLowerCase();
-  const target = caseSensitive ? needle : needle.toLowerCase();
-  const offsets: number[] = [];
+
+  if (caseSensitive) {
+    const haystackChars = Array.from(haystack);
+    const needleChars = Array.from(needle);
+    const needleLen = needleChars.length;
+    if (needleLen === 0 || needleLen > haystackChars.length) {
+      return [];
+    }
+    const matches: Array<{ charOffset: number; length: number }> = [];
+    let i = 0;
+    while (i <= haystackChars.length - needleLen) {
+      let matched = true;
+      for (let j = 0; j < needleLen; j++) {
+        if (haystackChars[i + j] !== needleChars[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        matches.push({ charOffset: i, length: needleLen });
+        i += needleLen;
+      } else {
+        i += 1;
+      }
+    }
+    return matches;
+  }
+
+  const scalars = Array.from(haystack);
+  const foldedParts: string[] = [];
+  const boundaryPositions = new Array<number>(scalars.length + 1);
+  let foldedLen = 0;
+  for (let s = 0; s < scalars.length; s++) {
+    boundaryPositions[s] = foldedLen;
+    const part = scalars[s].toLowerCase();
+    foldedParts.push(part);
+    foldedLen += part.length;
+  }
+  boundaryPositions[scalars.length] = foldedLen;
+
+  const foldedSource = foldedParts.join('');
+  const target = needle.toLowerCase();
+  if (!target || target.length > foldedSource.length) {
+    return [];
+  }
+
+  const boundaryToScalar = new Int32Array(foldedLen + 1).fill(-1);
+  for (let s = 0; s <= scalars.length; s++) {
+    boundaryToScalar[boundaryPositions[s]] = s;
+  }
+
+  const matches: Array<{ charOffset: number; length: number }> = [];
   let idx = 0;
-  while (idx <= source.length - target.length) {
-    const found = source.indexOf(target, idx);
+  while (idx <= foldedSource.length - target.length) {
+    const found = foldedSource.indexOf(target, idx);
     if (found === -1) {
       break;
     }
-    offsets.push(found);
-    idx = found + Math.max(1, target.length);
+    const startScalar = boundaryToScalar[found];
+    const endScalar = boundaryToScalar[found + target.length];
+    if (startScalar !== -1 && endScalar !== -1 && endScalar > startScalar) {
+      matches.push({ charOffset: startScalar, length: endScalar - startScalar });
+      idx = found + target.length;
+    } else {
+      idx = found + 1;
+    }
   }
-  return offsets;
+  return matches;
 }
 
 export function findAllMatches(
   doc: HwpDocument,
   query: string,
-  caseSensitive = false
+  caseSensitive = false,
+  maxMatches = MAX_MATCHES
 ): SearchMatch[] {
-  if (!query) {
+  if (!query || maxMatches <= 0) {
     return [];
   }
 
@@ -50,21 +106,20 @@ export function findAllMatches(
       const len = doc.getParagraphLength(s, p);
       if (len > 0) {
         const text = doc.getTextRange(s, p, 0, len);
-        for (const offset of collectMatchesInString(text, query, caseSensitive)) {
+        for (const m of collectMatchesInString(text, query, caseSensitive)) {
           matches.push({
             sectionIndex: s,
             paragraphIndex: p,
-            charOffset: offset,
-            length: query.length
+            charOffset: m.charOffset,
+            length: m.length
           });
-          if (matches.length >= MAX_MATCHES) {
+          if (matches.length >= maxMatches) {
             return matches;
           }
         }
       }
 
-      const ctrlPositions = parseJsonSafe<unknown[]>(doc.getControlTextPositions(s, p), []);
-      const ctrlCount = Array.isArray(ctrlPositions) ? ctrlPositions.length : 0;
+      const ctrlCount = getControlCount(doc, s, p);
       for (let ci = 0; ci < ctrlCount; ci++) {
         // Skip equation controls (equations also report 1x1 dimensions)
         try {
@@ -76,16 +131,9 @@ export function findAllMatches(
           // Not an equation
         }
 
-        let dims: TableDimensions | null = null;
-        try {
-          const rawDims = doc.getTableDimensions(s, p, ci);
-          if (!rawDims || rawDims === 'null') continue;
-          dims = JSON.parse(rawDims) as TableDimensions;
-        } catch {
-          continue;
-        }
+        const dims = readTableDimensions(doc, s, p, ci);
         const cellCount = Number(dims?.cellCount ?? 0);
-        if (cellCount <= 0) continue;
+        if (!Number.isSafeInteger(cellCount) || cellCount <= 0) continue;
 
         for (let cellIdx = 0; cellIdx < cellCount; cellIdx++) {
           let cellParaCount = 0;
@@ -103,12 +151,12 @@ export function findAllMatches(
             }
             if (cellLen <= 0) continue;
             const cellText = doc.getTextInCell(s, p, ci, cellIdx, cp, 0, cellLen);
-            for (const offset of collectMatchesInString(cellText, query, caseSensitive)) {
+            for (const m of collectMatchesInString(cellText, query, caseSensitive)) {
               matches.push({
                 sectionIndex: s,
                 paragraphIndex: p,
-                charOffset: offset,
-                length: query.length,
+                charOffset: m.charOffset,
+                length: m.length,
                 cellContext: {
                   parentPara: p,
                   ctrlIdx: ci,
@@ -116,7 +164,7 @@ export function findAllMatches(
                   cellPara: cp
                 }
               });
-              if (matches.length >= MAX_MATCHES) {
+              if (matches.length >= maxMatches) {
                 return matches;
               }
             }
@@ -171,11 +219,83 @@ export function getMatchPageIndex(doc: HwpDocument, match: SearchMatch): number 
   return typeof res.page === 'number' ? res.page : 0;
 }
 
+export function matchStillMatches(
+  doc: HwpDocument,
+  match: SearchMatch,
+  query: string,
+  caseSensitive: boolean
+): boolean {
+  if (!query || match.charOffset < 0 || match.length <= 0) {
+    return false;
+  }
+  try {
+    if (match.sectionIndex < 0 || match.sectionIndex >= doc.getSectionCount()) {
+      return false;
+    }
+    let actual = '';
+    if (match.cellContext) {
+      const c = match.cellContext;
+      if (c.parentPara < 0 || c.parentPara >= doc.getParagraphCount(match.sectionIndex)) {
+        return false;
+      }
+      const cellParaCount = doc.getCellParagraphCount(
+        match.sectionIndex,
+        c.parentPara,
+        c.ctrlIdx,
+        c.cellIdx
+      );
+      if (c.cellPara < 0 || c.cellPara >= cellParaCount) {
+        return false;
+      }
+      const cellLen = doc.getCellParagraphLength(
+        match.sectionIndex,
+        c.parentPara,
+        c.ctrlIdx,
+        c.cellIdx,
+        c.cellPara
+      );
+      if (match.charOffset + match.length > cellLen) {
+        return false;
+      }
+      actual = doc.getTextInCell(
+        match.sectionIndex,
+        c.parentPara,
+        c.ctrlIdx,
+        c.cellIdx,
+        c.cellPara,
+        match.charOffset,
+        match.length
+      );
+    } else {
+      if (match.paragraphIndex < 0 || match.paragraphIndex >= doc.getParagraphCount(match.sectionIndex)) {
+        return false;
+      }
+      const paraLen = doc.getParagraphLength(match.sectionIndex, match.paragraphIndex);
+      if (match.charOffset + match.length > paraLen) {
+        return false;
+      }
+      actual = doc.getTextRange(
+        match.sectionIndex,
+        match.paragraphIndex,
+        match.charOffset,
+        match.length
+      );
+    }
+    return caseSensitive ? actual === query : actual.toLowerCase() === query.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export function replaceMatchAt(
   doc: HwpDocument,
   match: SearchMatch,
-  replacement: string
+  replacement: string,
+  verify?: { query: string; caseSensitive: boolean }
 ): boolean {
+  if (verify && !matchStillMatches(doc, match, verify.query, verify.caseSensitive)) {
+    return false;
+  }
   try {
     if (match.cellContext) {
       const c = match.cellContext;
@@ -221,7 +341,7 @@ export function replaceAllMatches(
   if (!query) {
     return 0;
   }
-  const matches = findAllMatches(doc, query, caseSensitive);
+  const matches = findAllMatches(doc, query, caseSensitive, Number.POSITIVE_INFINITY);
   if (matches.length === 0) {
     const res = parseJsonSafe<RawReplaceAllResponse>(
       doc.replaceAll(query, replacement, caseSensitive),
@@ -231,9 +351,26 @@ export function replaceAllMatches(
   }
 
   let count = 0;
-  for (let i = matches.length - 1; i >= 0; i--) {
-    if (replaceMatchAt(doc, matches[i], replacement)) {
-      count++;
+  let batched = false;
+  try {
+    doc.beginBatch();
+    batched = true;
+  } catch {
+    // Proceed unbatched if unavailable
+  }
+  try {
+    for (let i = matches.length - 1; i >= 0; i--) {
+      if (replaceMatchAt(doc, matches[i], replacement)) {
+        count++;
+      }
+    }
+  } finally {
+    if (batched) {
+      try {
+        doc.endBatch();
+      } catch {
+        // Ignore batch teardown errors
+      }
     }
   }
   return count;

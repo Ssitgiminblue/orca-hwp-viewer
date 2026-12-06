@@ -8,7 +8,7 @@ const OUTLINE_STYLE_RE = /(?:개요|Outline)\s*([1-7])/i;
 
 function extractOutlineItems(doc: HwpDocument): OutlineItem[] {
   const nav = parseJsonSafe<{ outline?: OutlineItem[] }>(doc.getOutlineNavigation(), {});
-  if (Array.isArray(nav.outline) && nav.outline.length > 0) {
+  if (Array.isArray(nav?.outline) && nav.outline.length > 0) {
     return nav.outline;
   }
 
@@ -38,7 +38,7 @@ function extractOutlineItems(doc: HwpDocument): OutlineItem[] {
         continue;
       }
       const posRes = parseJsonSafe<{ ok?: boolean; page?: number }>(doc.getPageOfPosition(s, p), {});
-      const oneBasedPage = typeof posRes.page === 'number' ? posRes.page + 1 : 1;
+      const oneBasedPage = typeof posRes?.page === 'number' ? posRes.page + 1 : 1;
       fallback.push({
         level: Number(match[1]),
         number: '',
@@ -83,7 +83,7 @@ export class OutlineSidebar {
     this.listEl = rootEl.querySelector('.hwp-sidebar-list') as HTMLElement;
     this.tabButtons = rootEl.querySelectorAll<HTMLButtonElement>('[data-sidebar-tab]');
 
-    for (const btn of this.tabButtons) {
+    for (const btn of Array.from(this.tabButtons)) {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.sidebarTab as SidebarTab | undefined;
         if (tab) {
@@ -103,7 +103,7 @@ export class OutlineSidebar {
 
   setTab(tab: SidebarTab): void {
     this.activeTab = tab;
-    for (const btn of this.tabButtons) {
+    for (const btn of Array.from(this.tabButtons)) {
       btn.classList.toggle('is-active', btn.dataset.sidebarTab === tab);
     }
     this.render();
@@ -118,14 +118,14 @@ export class OutlineSidebar {
     this.currentPage = pageIndex;
     if (this.activeTab === 'pages') {
       const items = this.listEl.querySelectorAll<HTMLElement>('[data-page-item]');
-      for (const item of items) {
+      for (const item of Array.from(items)) {
         item.classList.toggle('is-current', Number(item.dataset.pageItem) === pageIndex);
       }
     }
   }
 
   render(): void {
-    this.listEl.innerHTML = '';
+    this.listEl.replaceChildren();
     const doc = this.doc;
     if (!doc) {
       this.renderEmpty('불러온 문서가 없습니다.');
@@ -183,7 +183,7 @@ export class OutlineSidebar {
             doc.getPageOfPosition(bm.section, bm.paragraph),
             {}
           );
-          if (typeof pRes.page === 'number') {
+          if (typeof pRes?.page === 'number') {
             pageZero = pRes.page;
           }
         } else if (typeof bm.page === 'number') {

@@ -19,7 +19,7 @@ export interface FontFamilySummary {
 
 export interface FontCatalogResponse {
   families: FontFamilySummary[];
-  scannedDirs: string[];
+  scannedDirCount: number;
   totalFaces: number;
 }
 

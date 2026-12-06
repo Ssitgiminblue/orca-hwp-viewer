@@ -181,9 +181,5 @@ function sanitizeSvgFallback(rawSvg: string, idPrefix?: string): string {
  * all internal `id`s and their `#id`/`url(#id)` references are scoped per page.
  */
 export function sanitizeSvgMarkup(rawSvg: string, idPrefix?: string): string {
-  const domResult = sanitizeSvgWithDom(rawSvg, idPrefix);
-  if (domResult !== null) {
-    return domResult;
-  }
-  return sanitizeSvgFallback(rawSvg, idPrefix);
+  return sanitizeSvgWithDom(rawSvg, idPrefix) ?? sanitizeSvgFallback(rawSvg, idPrefix);
 }

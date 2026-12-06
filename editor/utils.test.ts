@@ -2,9 +2,12 @@ import { assert, test } from 'orca/testing';
 import {
   DEFAULT_A4_HEIGHT,
   DEFAULT_A4_WIDTH,
+  countCodePoints,
   decodeBase64ToBytes,
   defaultPageInfo,
   detectInitialColorScheme,
+  escapeHtml,
+  exportNameFromText,
   sanitizeExportFileName,
   toExactArrayBuffer
 } from './utils';
@@ -61,4 +64,22 @@ test('sanitizeExportFileName normalizes paths, extensions, invalid chars, length
   assert.equal(sanitizeExportFileName(''), '한글 문서');
   assert.equal(sanitizeExportFileName('...///:::'), '한글 문서');
   assert.equal(sanitizeExportFileName('***', ''), '');
+});
+
+test('escapeHtml preserves literal entity text and escapes markup characters', () => {
+  assert.equal(escapeHtml('&lt; <a title="한글">'), '&amp;lt; &lt;a title=&quot;한글&quot;&gt;');
+});
+
+test('exportNameFromText skips unusable lines and treats slashes as title punctuation', () => {
+  assert.equal(exportNameFromText('...\r\nSample / title\nAnother line'), 'Sample title');
+  assert.equal(exportNameFromText('***\n...?'), '');
+});
+
+test('countCodePoints counts Unicode scalar values across ASCII, Hangul, emoji, and empty strings', () => {
+  assert.equal(countCodePoints(''), 0);
+  assert.equal(countCodePoints('Hello'), 5);
+  assert.equal(countCodePoints('한글테스트'), 5);
+  assert.equal(countCodePoints('A😀BC'), 4);
+  assert.equal(countCodePoints('😀😃😄'), 3);
+  assert.equal(countCodePoints('가𠀋나'), 3);
 });

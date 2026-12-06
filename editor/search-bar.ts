@@ -14,6 +14,7 @@ export interface SearchBarOptions {
   viewport: PageViewport;
   getDocument: () => HwpDocument | null;
   canEdit: () => boolean;
+  runDocumentMutation: (mutate: (doc: HwpDocument) => boolean) => boolean;
   onDocumentMutated: () => void;
 }
 
@@ -39,6 +40,9 @@ export class SearchBarController {
   open(withReplace: boolean): void {
     this.searchBarEl.classList.add('is-open');
     this.replaceGroupEl.classList.toggle('is-open', withReplace);
+    if (this.inputQueryEl.value) {
+      this.runSearch(false, false);
+    }
     this.inputQueryEl.focus();
     this.inputQueryEl.select();
   }
@@ -52,6 +56,15 @@ export class SearchBarController {
     return this.searchBarEl.classList.contains('is-open');
   }
 
+  onDocumentChanged(): void {
+    if (this.isOpen() && this.inputQueryEl.value) {
+      this.runSearch(false, false);
+    } else {
+      this.clearMatches();
+      this.options.viewport.setOverlays({ searchMatches: [], activeSearchPage: -1 });
+    }
+  }
+
   clearMatches(): void {
     this.matches = [];
     this.activeIdx = -1;
@@ -63,20 +76,13 @@ export class SearchBarController {
     this.clearMatches();
   }
 
-  private runSearch(jumpToFirst = true): void {
+  private runSearch(jumpToFirst = true, scroll = true): void {
     const doc = this.options.getDocument();
     if (!doc) return;
     const query = this.inputQueryEl.value;
-    if (!query) {
-      this.clearMatches();
-      this.options.viewport.setOverlays({ searchMatches: [], activeSearchPage: -1 });
-      return;
-    }
-
     this.matches = findAllMatches(doc, query, this.chkCaseEl.checked);
     if (this.matches.length === 0) {
-      this.activeIdx = -1;
-      this.labelCountEl.textContent = '0 / 0';
+      this.clearMatches();
       this.options.viewport.setOverlays({ searchMatches: [], activeSearchPage: -1 });
       return;
     }
@@ -84,10 +90,10 @@ export class SearchBarController {
     if (jumpToFirst || this.activeIdx >= this.matches.length || this.activeIdx < 0) {
       this.activeIdx = 0;
     }
-    this.focusActiveMatch();
+    this.focusActiveMatch(scroll);
   }
 
-  private focusActiveMatch(): void {
+  private focusActiveMatch(scroll = true): void {
     const doc = this.options.getDocument();
     if (!doc || this.activeIdx < 0 || this.activeIdx >= this.matches.length) {
       return;
@@ -97,7 +103,9 @@ export class SearchBarController {
     this.labelCountEl.textContent = `${this.activeIdx + 1} / ${this.matches.length}`;
     const rects = getMatchHighlightRects(doc, match);
     this.options.viewport.setOverlays({ searchMatches: rects, activeSearchPage: pageIdx });
-    this.options.viewport.scrollToPage(pageIdx);
+    if (scroll) {
+      this.options.viewport.scrollToPage(pageIdx);
+    }
   }
 
   private stepMatch(delta: 1 | -1): void {
@@ -145,10 +153,18 @@ export class SearchBarController {
         if (!doc || !this.options.canEdit()) return;
         if (this.activeIdx < 0 || this.activeIdx >= this.matches.length) return;
         const match = this.matches[this.activeIdx];
-        if (replaceMatchAt(doc, match, this.inputReplaceEl.value)) {
+        const query = this.inputQueryEl.value;
+        const caseSensitive = this.chkCaseEl.checked;
+        const replacement = this.inputReplaceEl.value;
+        const replaced = this.options.runDocumentMutation((activeDoc) =>
+          replaceMatchAt(activeDoc, match, replacement, { query, caseSensitive })
+        );
+        if (replaced) {
           const pageIdx = getMatchPageIndex(doc, match);
           this.options.viewport.syncDocumentPages(doc, pageIdx);
           this.options.onDocumentMutated();
+          this.runSearch(false);
+        } else {
           this.runSearch(false);
         }
       },
@@ -160,13 +176,13 @@ export class SearchBarController {
       () => {
         const doc = this.options.getDocument();
         if (!doc || !this.options.canEdit()) return;
-        const count = replaceAllMatches(
-          doc,
-          this.inputQueryEl.value,
-          this.inputReplaceEl.value,
-          this.chkCaseEl.checked
+        const query = this.inputQueryEl.value;
+        const replacement = this.inputReplaceEl.value;
+        const caseSensitive = this.chkCaseEl.checked;
+        const replaced = this.options.runDocumentMutation(
+          (activeDoc) => replaceAllMatches(activeDoc, query, replacement, caseSensitive) > 0
         );
-        if (count > 0) {
+        if (replaced) {
           this.options.viewport.syncDocumentPages(doc, 0);
           this.options.onDocumentMutated();
           this.runSearch(true);

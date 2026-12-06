@@ -180,3 +180,11 @@ test('fixes all 10,749 clipped composite glyphs in Hancom HBatang.TTF while skip
     assert.equal(stats.compositeBboxesFixed, 0);
   }
 });
+
+test('skips repair if the head table starts inside the directory', () => {
+  const { bytes } = buildSyntheticTtf();
+  new DataView(bytes.buffer).setUint32(12 + 16 + 8, 0);
+  const before = bytes.slice();
+  assert.equal(repairTrueTypeFont(bytes).compositeBboxesFixed, 0);
+  assert.deepEqual(bytes, before);
+});

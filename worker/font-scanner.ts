@@ -9,6 +9,7 @@ import type {
   FontFamilySummary,
   FontSourceKind
 } from '../shared/protocol';
+import { normalizeKey } from '../shared/font-key';
 import { parseFontMetadataFromFile } from './ttf-parser';
 
 export interface InternalFontLocation {
@@ -41,10 +42,6 @@ const PRIORITY_FAMILIES = [
   'HY중고딕',
   'HY헤드라인M'
 ];
-
-function normalizeKey(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, '');
-}
 
 export interface SearchRootEnv {
   platform?: NodeJS.Platform;
@@ -81,6 +78,20 @@ function pushUniqueRoot(
   roots.push({ dir: normalized, source });
 }
 
+/** Check Shared/TTF beneath Hnc and up to two product/version directories. */
+function* hancomTtfDirs(
+  base: string,
+  listDirs: (dir: string) => string[],
+  depth = 0
+): Generator<string> {
+  yield win32.join(base, 'Shared', 'TTF');
+  if (depth < 2) {
+    for (const child of listDirs(base)) {
+      yield* hancomTtfDirs(win32.join(base, child), listDirs, depth + 1);
+    }
+  }
+}
+
 export function getSearchRoots(extraFontDirsRaw = '', opts: SearchRootEnv = {}): SearchRoot[] {
   const platform = opts.platform ?? osPlatform();
   const homeDir = opts.homeDir ?? homedir();
@@ -100,6 +111,7 @@ export function getSearchRoots(extraFontDirsRaw = '', opts: SearchRootEnv = {}):
     add('/Applications/Hancom Office HWP.app/Contents/Resources/Hnc/Shared/TTF/All', 'hancom');
     add(pathMod.join(homeDir, 'Library', 'Fonts'), 'user');
     add('/Library/Fonts', 'system');
+    add('/System/Library/Fonts/Supplemental', 'system');
   } else if (platform === 'win32') {
     const localAppData = env.LOCALAPPDATA?.trim() || pathMod.join(homeDir, 'AppData', 'Local');
     add(pathMod.join(localAppData, 'Microsoft', 'Windows', 'Fonts'), 'user');
@@ -126,23 +138,8 @@ export function getSearchRoots(extraFontDirsRaw = '', opts: SearchRootEnv = {}):
       const hncDir = pathMod.join(normalizedBase, 'Hnc');
       if (!checkExists(hncDir)) continue;
 
-      const directTtf = pathMod.join(hncDir, 'Shared', 'TTF');
-      if (checkExists(directTtf)) {
-        add(directTtf, 'hancom');
-      }
-
-      for (const sub1 of listDirs(hncDir)) {
-        const dir1 = pathMod.join(hncDir, sub1);
-        const ttf1 = pathMod.join(dir1, 'Shared', 'TTF');
-        if (checkExists(ttf1)) {
-          add(ttf1, 'hancom');
-        }
-        for (const sub2 of listDirs(dir1)) {
-          const ttf2 = pathMod.join(dir1, sub2, 'Shared', 'TTF');
-          if (checkExists(ttf2)) {
-            add(ttf2, 'hancom');
-          }
-        }
+      for (const dir of hancomTtfDirs(hncDir, listDirs)) {
+        if (checkExists(dir)) add(dir, 'hancom');
       }
     }
   } else {
@@ -219,7 +216,7 @@ export async function scanInstalledFonts(
 ): Promise<FontScanResult> {
   const checkExists = opts.exists ?? existsSync;
   const roots = getSearchRoots(extraFontDirsRaw, opts);
-  const scannedDirs: string[] = [];
+  let scannedDirCount = 0;
   const filesById = new Map<string, InternalFontLocation>();
   const dedupFaces = new Set<string>();
   const familiesMap = new Map<
@@ -236,7 +233,7 @@ export async function scanInstalledFonts(
     if (!checkExists(root.dir)) {
       continue;
     }
-    scannedDirs.push(root.dir);
+    scannedDirCount += 1;
     const files = await collectFontFiles(root.dir);
     const parsedList = await Promise.all(
       files.map(async (filePath) => ({
@@ -321,7 +318,7 @@ export async function scanInstalledFonts(
   return {
     catalog: {
       families,
-      scannedDirs,
+      scannedDirCount,
       totalFaces: filesById.size
     },
     filesById

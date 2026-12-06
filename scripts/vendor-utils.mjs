@@ -1,5 +1,7 @@
 import {
+  copyFileSync,
   existsSync,
+  statSync,
   readdirSync,
   readFileSync,
   unlinkSync,
@@ -16,6 +18,16 @@ export const RHWP_VERSION = '0.9.1';
 export const PART_MAX_BYTES = 14 * 1000 * 1000;
 
 const FORBIDDEN_JS_RE = /(?<![\w$.])(?:eval|Function)\s*\(|\bnew\s+Function\b/;
+
+export function copyVendorFiles(files, { sizeUnit }) {
+  for (const { src, dest, missingMessage } of files) {
+    if (!existsSync(src)) throw new Error(missingMessage);
+    const target = join(VENDOR_DIR, dest);
+    copyFileSync(src, target);
+    const size = (statSync(target).size / (1024 * 1024)).toFixed(2);
+    console.log(`Copied ${dest} (${size} ${sizeUnit})`);
+  }
+}
 
 export function cleanStaleWasmArtifacts(vendorDir = VENDOR_DIR) {
   for (const singleName of ['rhwp_bg.wasm', 'rhwp_bg.wasm.gz.bin']) {
